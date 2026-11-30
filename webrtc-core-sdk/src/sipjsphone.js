@@ -1326,6 +1326,10 @@ destroySocketConnection() {
 		if (!target || typeof target.invite !== 'function') {
 			return;
 		}
+		if (target.state !== SIP.SessionState.Established) {
+			logger.log(`sipjsphone: _attemptIceRestart: session state ${target.state}, skip`);
+			return;
+		}
 		if (this._iceRestartInFlight) {
 			logger.log('sipjsphone: _attemptIceRestart: already in flight, skip');
 			return;
@@ -1342,8 +1346,13 @@ destroySocketConnection() {
 		logger.log(`sipjsphone: _attemptIceRestart: sending re-INVITE with iceRestart (attempt ${this._iceRestartAttempts})`);
 		let invitePromise;
 		try {
+			// Carry the hold flag: SIP.js offers sendrecv unless hold is set,
+			// so an ICE restart on a held call would otherwise take it off hold.
 			invitePromise = target.invite({
-				sessionDescriptionHandlerOptions: { offerOptions: { iceRestart: true } }
+				sessionDescriptionHandlerOptions: {
+					hold: target.held === true,
+					offerOptions: { iceRestart: true }
+				}
 			});
 		} catch (error) {
 			this._iceRestartInFlight = false;
@@ -1366,7 +1375,7 @@ destroySocketConnection() {
 			this._disconnectTimer = null;
 			const pc = session.sessionDescriptionHandler?.peerConnection
 				|| session.sessionDescriptionHandler?._peerConnection;
-			if (pc && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+			if (pc && (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed')) {
 				this._attemptIceRestart(session);
 			}
 		}, ICE_DISCONNECT_RECOVERY_MS);
