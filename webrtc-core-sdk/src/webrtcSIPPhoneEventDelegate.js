@@ -60,9 +60,8 @@ class WebrtcSIPPhoneEventDelegate {
 	}
 
 	sendWebRTCEventsToFSM(eventType, sipMethod) {
-		logger.log("delegationHandler: sendWebRTCEventsToFSM");
-		logger.log("delegationHandler: eventType", [eventType]);
-		logger.log("delegationHandler: sipMethod", [sipMethod]);
+		logger.log("webrtcSIPPhoneEventDelegate: sendWebRTCEventsToFSM event " + eventType  + " " + sipMethod);
+      
 		this.delegates.forEach(delegate => {
 			if (delegate && typeof delegate.sendWebRTCEventsToFSM === 'function') {
 				delegate.sendWebRTCEventsToFSM(eventType, sipMethod);
@@ -70,6 +69,19 @@ class WebrtcSIPPhoneEventDelegate {
 		});
 	}
 
+	onWebSocketDisconnect(error) {
+		logger.log("webrtcSIPPhoneEventDelegate: onWebSocketDisconnect:", error);
+		this.delegates.forEach(delegate => {
+			if (delegate && typeof delegate.onWebSocketDisconnect === 'function') {
+				try {
+					delegate.onWebSocketDisconnect(error);
+				} catch (e) {
+					console.error(`[Delegate:${this.username}]`, e);
+				}
+			}
+		});
+	}
+	
 	playBeepTone() {
 		this.delegates.forEach(delegate => {
 			if (delegate && typeof delegate.playBeepTone === 'function') {
@@ -118,10 +130,10 @@ class WebrtcSIPPhoneEventDelegate {
 		});
 	}
 
-	onStatPeerConnectionConnectionStateChange() {
+	onStatPeerConnectionConnectionStateChange(connectionState) {
 		this.delegates.forEach(delegate => {
 			if (delegate && typeof delegate.onStatPeerConnectionConnectionStateChange === 'function') {
-				delegate.onStatPeerConnectionConnectionStateChange();
+				delegate.onStatPeerConnectionConnectionStateChange(connectionState);
 			}
 		});
 	}

@@ -1,7 +1,22 @@
 Change Log
 
-## v3.0.12 06 May, 2026
--[VST-1775] ICE restart on iceConnectionState failed/disconnected (15s grace); emit ice_restart_initiated via session events
+## v3.0.18 30 November, 2026
+-[VST-1775] ICE restart re-INVITE when iceConnectionState is failed, or stays disconnected for 15s (max 3 attempts per call, reset when ICE reconnects); emits ice_restart_initiated via onCallStatSipJsSessionEvent.
+
+## v3.0.17 16 October, 2026
+-[CCM-4206] onStatPeerConnectionConnectionStateChange now forwards the connectionState argument to delegates. Previously the state was dropped, so the client SDK could not surface connection-state changes for call-quality / MOS
+
+## v3.0.14 15 September, 2026
+-[VST-1150] Refactor callback handling in webrtc-client-sdk to include error parameter in session callbacks. Update ExWebClient to trigger session callbacks with error information on WebSocket disconnect. Modify SIPJSPhone to improve error message handling during disconnection events.
+-[VST-2187] Stopped firing both "unregistered" and "failed_to_start" for the same WebSocket transport disconnect; only "failed_to_start" fires now, avoiding a duplicate signal to the client SDK's retry logic
+
+## v3.0.13 8 September, 2026
+-[VST-2017] Restored the onRecieveInvite delegate callback on an incoming INVITE. It was dropped in v3.0.0, which left the client SDK with no access to the INVITE headers and broke callSid, sipHeaders and the caller number
+
+## v3.0.12 14 August, 2026
+-[VST-1782] Configurable incoming ring duration: setRingingDuration, getRingingDuration (default 30 sec); replaces hardcoded ~15 sec interval cap
+-[VST-2016] Expose startRingTone and stopRingTone
+-[VST-2016] Expose setRingToneAutoStart, getRingToneAutoStart; enabled by default. When disabled, the SDK does not auto-play the ring tone on an incoming session; an explicit startRingTone() still plays
 
 ## v3.0.9 27 March, 2026
 -[VST-1577] Removed the same-device-ID guard from replaceSenderTrack.

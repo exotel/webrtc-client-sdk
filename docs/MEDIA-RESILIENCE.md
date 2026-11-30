@@ -1,4 +1,4 @@
-# WebSDK ICE media resilience (3.0.12+)
+# WebSDK ICE media resilience (client-sdk 3.0.19+ / core-sdk 3.0.18+)
 
 Minimal ICE recovery for brief network / tab-background audio loss.
 
