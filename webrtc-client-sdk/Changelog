@@ -1,5 +1,8 @@
 Change Log
 
+## v3.0.19 30 November, 2026
+-[VST-1775] Updated webrtc-core-sdk to v3.0.18: ICE restart re-INVITE when ICE fails, or stays disconnected for 15s (max 3 attempts per call); new SessionCallback state ice_restart_initiated
+
 ## v3.0.18 13 November, 2026
 -[VST-2335] Upgraded uuid from 9 to 14 (dev dependency). No API change; v4() is unchanged
 -[VST-2338] Upgraded webpack-cli from 4 to 7 and webpack to ^5.101 (dev dependencies). Building the SDK now requires Node >= 20.9

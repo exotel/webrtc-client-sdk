@@ -1,5 +1,8 @@
 Change Log
 
+## v3.0.18 30 November, 2026
+-[VST-1775] ICE restart re-INVITE when iceConnectionState is failed, or stays disconnected for 15s (max 3 attempts per call, reset when ICE reconnects); emits ice_restart_initiated via onCallStatSipJsSessionEvent. The re-INVITE keeps the call's hold state and is sent only on an established session
+
 ## v3.0.17 16 October, 2026
 -[CCM-4206] onStatPeerConnectionConnectionStateChange now forwards the connectionState argument to delegates. Previously the state was dropped, so the client SDK could not surface connection-state changes for call-quality / MOS
 
