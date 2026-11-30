@@ -612,26 +612,26 @@ class SIPJSPhone {
 		 * fail.
 		 */
 			hasWebRTC: () => {
+				// SIP.js gets audio through navigator.mediaDevices.getUserMedia, so require that
+				// API. The legacy prefixed getters alone aren't enough to make a call.
+				const hasGetUserMedia = !!navigator.mediaDevices?.getUserMedia;
+				const hasPeerConnection = !!(window.RTCPeerConnection || window.webkitRTCPeerConnection);
 
-			if (navigator.webkitGetUserMedia) {
-				return true;
-			} else if (navigator.mozGetUserMedia) {
-				return true;
-			} else if (navigator.getUserMedia) {
-				return true;
-			} else {
-					this.ctxSip.setError(true, 'Unsupported Browser.', 'Your browser does not support the features required for this phone.');
-				logger.error("WebRTC support not found");
+				if (hasGetUserMedia && hasPeerConnection) {
+					return true;
+				}
+
+				this.ctxSip.setError(true, 'Unsupported Browser.', 'Your browser does not support the features required for this phone.');
+				logger.error("WebRTC support not found: getUserMedia:", hasGetUserMedia, "RTCPeerConnection:", hasPeerConnection);
 				return false;
 			}
-		}
 
 	};
 
 
 		if (!this.ctxSip.hasWebRTC()) {
-		alert('Your browser don\'t support WebRTC.\naudio/video calls will be disabled.');
-	}
+			alert('Your browser doesn\'t support WebRTC.\nAudio/video calls will be disabled.');
+		}
 
 		// Use the correct delegate property
 		if (this.webrtcSIPPhoneEventDelegate?.setWebRTCFSMMapper) {
