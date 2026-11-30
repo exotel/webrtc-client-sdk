@@ -15,6 +15,9 @@ export const audioDeviceManager = {
     webAudioCtx: AudioManagerCtx ? new AudioManagerCtx() : null,
     uiToneElements: {},
     uiToneVolumes: {},
+    // Bumped on every play/stop of a tone so a pending play() retry from an
+    // earlier call does not restart a tone that has since been stopped.
+    uiTonePlayGeneration: {},
 
     setResetInputDeviceFlag(value) {
         this.resetInputDevice = value;
@@ -202,20 +205,27 @@ export const audioDeviceManager = {
             if (!audioElement) {
                 continue;
             }
+            if (!audioElement.paused) {
+                // Already playing (e.g. a live ring); priming would pause it.
+                primed.push(elementName);
+                continue;
+            }
             try {
                 await this.applyUiToneOutputRouting(audioElement);
                 if (audioElement.readyState < 2) {
                     audioElement.load();
                 }
-                const previousVolume = audioElement.volume;
                 audioElement.volume = 0.001;
                 await audioElement.play();
                 audioElement.pause();
                 audioElement.currentTime = 0;
-                audioElement.volume = this.getUiToneVolume(elementName) || previousVolume;
                 primed.push(elementName);
             } catch (error) {
                 logger.log(`audioDeviceManager:primeUiTones: ${elementName} failed`, error?.name, error?.message);
+            } finally {
+                // Restore on failure too: the ring tone is played without
+                // playUiTone, so a volume left at 0.001 would ring silently.
+                audioElement.volume = this.getUiToneVolume(elementName);
             }
         }
         logger.log("audioDeviceManager:primeUiTones: primed tones", primed.join(", ") || "none");
@@ -229,7 +239,12 @@ export const audioDeviceManager = {
             return false;
         }
 
+        const generation = this.cancelUiTone(elementName);
+        const isCurrent = () => this.uiTonePlayGeneration[elementName] === generation;
         await this.ensureAudioContextRunning();
+        if (!isCurrent()) {
+            return false;
+        }
         const volume = this.getUiToneVolume(elementName);
         audioElement.volume = volume;
         await this.applyUiToneOutputRouting(audioElement);
@@ -246,6 +261,10 @@ export const audioDeviceManager = {
             if (retryDelaysMs[attempt] > 0) {
                 await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
             }
+            if (!isCurrent()) {
+                logger.log(`audioDeviceManager:playUiTone: ${elementName} stopped or replaced, not playing`);
+                return false;
+            }
             try {
                 logger.log(`audioDeviceManager:playUiTone: ${elementName} attempt ${attempt + 1}`);
                 await audioElement.play();
@@ -261,7 +280,13 @@ export const audioDeviceManager = {
         return false;
     },
 
+    cancelUiTone(elementName) {
+        this.uiTonePlayGeneration[elementName] = (this.uiTonePlayGeneration[elementName] || 0) + 1;
+        return this.uiTonePlayGeneration[elementName];
+    },
+
     stopUiTone(elementName) {
+        this.cancelUiTone(elementName);
         const audioElement = this.uiToneElements[elementName];
         if (!audioElement) {
             return false;

@@ -10,7 +10,6 @@ beeptone.preload = "auto";
 var ringtone = document.createElement("audio");
 ringtone.src = require("./static/ringtone.wav");
 ringtone.preload = "auto";
-ringtone.loop = true;
 var ringbacktone = document.createElement("audio");
 ringbacktone.src = require("./static/ringbacktone.wav");
 ringbacktone.preload = "auto";
@@ -146,6 +145,7 @@ class SIPJSPhone {
 	static toBeConfigure = true;
 	static audioElementNameVsAudioGainNodeMap = {};
 	static _testToneStopTimer = null;
+	static _testToneName = null;
 
 	static configure() {
 		logger.log("SIPJSPhone: configure: entry");
@@ -378,7 +378,11 @@ class SIPJSPhone {
 				if (!this.ctxSip.ringbacktone) {
 					this.ctxSip.ringbacktone = this.ringbacktone;
 				}
-				try { this.ctxSip.ringbacktone.pause(); } catch (e) { logger.log("sipjsphone: stopRingbackTone: Exception:", e); }
+				try {
+					// Also cancels a pending play() retry from startRingbackTone.
+					audioDeviceManager.cancelUiTone('ringbacktone');
+					this.ctxSip.ringbacktone.pause();
+				} catch (e) { logger.log("sipjsphone: stopRingbackTone: Exception:", e); }
 			},
 
 			getUniqueID: () => {
@@ -1562,8 +1566,13 @@ destroySocketConnection() {
 			clearTimeout(SIPJSPhone._testToneStopTimer);
 			SIPJSPhone._testToneStopTimer = null;
 		}
-		audioDeviceManager.stopAllUiTones();
-		logger.log("sipjsphone: stopTestTone");
+		// Stop only the tone playTestTone started, not a live ring or ringback.
+		const toneName = SIPJSPhone._testToneName;
+		SIPJSPhone._testToneName = null;
+		if (toneName && !(toneName === "ringtone" && ringToneTimeoutID)) {
+			audioDeviceManager.stopUiTone(toneName);
+		}
+		logger.log("sipjsphone: stopTestTone", toneName);
 	}
 
 	async playTestTone(toneName) {
@@ -1578,14 +1587,19 @@ destroySocketConnection() {
 			logger.log("sipjsphone: playTestTone: unknown tone", toneName);
 			return false;
 		}
+		if (toneName === "ringtone" && ringToneTimeoutID) {
+			logger.log("sipjsphone: playTestTone: ring tone is active, not playing test tone");
+			return false;
+		}
 		// Stop any previous QA playback before starting a new tone.
 		this.stopTestTone();
+		SIPJSPhone._testToneName = toneName;
 		const ok = await audioDeviceManager.playUiTone(audioElement, toneName, { loadBeforePlay: false });
 		// ringtone/ringbacktone use loop=true for live calls; cap QA playback at 3s.
 		if (ok && (toneName === "ringtone" || toneName === "ringbacktone")) {
 			SIPJSPhone._testToneStopTimer = setTimeout(() => {
 				SIPJSPhone._testToneStopTimer = null;
-				audioDeviceManager.stopUiTone(toneName);
+				this.stopTestTone();
 				logger.log(`sipjsphone: playTestTone: auto-stopped ${toneName} after 3s`);
 			}, 3000);
 		}

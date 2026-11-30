@@ -22,7 +22,7 @@ module.exports = {
     libraryTarget: 'umd',
     library: 'webrtcSDK',
     globalObject: 'this',
-    assetModuleFilename: 'audio/[name][ext][query]'
+    assetModuleFilename: '[name][ext][query]'
   },
   module: {
     rules: [
@@ -31,7 +31,7 @@ module.exports = {
         exclude: /node_modules/,
         type: 'asset/resource',
         generator: {
-          filename: 'audio/[name][ext][query]'
+          filename: '[name][ext][query]'
         }
       },
       {

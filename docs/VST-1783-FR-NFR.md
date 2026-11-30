@@ -1,7 +1,7 @@
 # VST-1783 — UI Tone Playback Reliability (FR / NFR)
 
 **Jira:** [VST-1783](https://exotel.atlassian.net/browse/VST-1783)  
-**Release:** webrtc-core-sdk & webrtc-client-sdk **3.0.14**  
+**Release:** webrtc-client-sdk **3.0.20** / webrtc-core-sdk **3.0.19**  
 **Branch:** `VST-1783-ui-tone-playback-reliability`
 
 ---
