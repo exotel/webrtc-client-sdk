@@ -613,7 +613,11 @@ class SIPJSPhone {
 		 */
 			hasWebRTC: () => {
 
-			if (navigator.webkitGetUserMedia) {
+			// Safari and other current browsers only expose mediaDevices.getUserMedia,
+			// which is also what the call path uses.
+			if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+				return true;
+			} else if (navigator.webkitGetUserMedia) {
 				return true;
 			} else if (navigator.mozGetUserMedia) {
 				return true;
