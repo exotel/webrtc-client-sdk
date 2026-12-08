@@ -562,7 +562,9 @@ export var ameyoWebRTCTroubleshooter = {
       }
 
       try {
-        if (address.includes(":") || address.includes("-")) {
+        // Only real IPv6 addresses contain ":". Safari's mDNS host names
+        // (xxxx-xxxx.local) contain "-" and must not count as IPv6.
+        if (address.includes(":")) {
           candidateProcessData.ipv6 = true;
           candidateProcessData.ipv6Candidates.push(candidate);
           this.sendNetworkTestingEvent("IPV6_TEST_COMPLETE");
