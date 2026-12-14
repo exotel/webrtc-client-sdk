@@ -562,7 +562,9 @@ export var ameyoWebRTCTroubleshooter = {
       }
 
       try {
-        if (address.includes(":") || address.includes("-")) {
+        // Only real IPv6 addresses contain ":". Safari's mDNS host names
+        // (xxxx-xxxx.local) contain "-" and must not count as IPv6.
+        if (address.includes(":")) {
           candidateProcessData.ipv6 = true;
           candidateProcessData.ipv6Candidates.push(candidate);
           this.sendNetworkTestingEvent("IPV6_TEST_COMPLETE");
@@ -631,7 +633,7 @@ export var ameyoWebRTCTroubleshooter = {
     var configuration = {
       iceServers: [
         {
-          url: "stun:stun.l.google.com:19302",
+          urls: "stun:stun.l.google.com:19302",
         },
       ],
     };
@@ -658,7 +660,10 @@ export var ameyoWebRTCTroubleshooter = {
 
     pc.addEventListener("icecandidate", function (e) {
       if (e.candidate) {
-        candidates.push(e.candidate);
+        // Safari/Chrome also send an empty end-of-candidates entry; skip it.
+        if (e.candidate.candidate) {
+          candidates.push(e.candidate);
+        }
       } else {
         finish();
       }
@@ -682,7 +687,20 @@ export var ameyoWebRTCTroubleshooter = {
     // If gathering never reaches "complete", leave the UI stuck on waiting.
     setTimeout(finish, 8000);
 
-    var createOfferParams = { offerToReceiveAudio: 1 };
+    // Safari gathers nothing for an offer with no media section, and
+    // offerToReceiveAudio is obsolete. Add an audio transceiver like a real call
+    // does; keep the legacy option only for browsers without addTransceiver.
+    var createOfferParams = {};
+    try {
+      if (typeof pc.addTransceiver === "function") {
+        pc.addTransceiver("audio", { direction: "recvonly" });
+      } else {
+        createOfferParams = { offerToReceiveAudio: 1 };
+      }
+    } catch (e) {
+      logger.log(e);
+      createOfferParams = { offerToReceiveAudio: 1 };
+    }
     try {
       Promise.resolve(pc.createOffer(createOfferParams)).then(function (offer) {
         return pc.setLocalDescription(offer);
