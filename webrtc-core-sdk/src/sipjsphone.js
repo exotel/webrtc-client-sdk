@@ -835,7 +835,7 @@ class SIPJSPhone {
 				logConfiguration: true
 			};
 
-			this.ctxSip.registerer = new SIP.Registerer(this.ctxSip.userAgent, registererConfig);
+			this.ctxSip.registerer = this.attachMetricsTokenCapture(new SIP.Registerer(this.ctxSip.userAgent, registererConfig));
 			this.registerer        = this.ctxSip.registerer;
 			this.ctxSip.registerer.stateChange.addListener(this.registererStateEventListner.bind(this));
 			this.ctxSip.registerer.waitingChange.addListener(this.registererWaitingChangeListener.bind(this));
@@ -1005,6 +1005,54 @@ destroySocketConnection() {
 			this.ctxSip.registerer.stateChange.addListener(this.registererStateEventListner.bind(this));
 			this.ctxSip.registerer.waitingChange.addListener(this.registererWaitingChangeListener.bind(this));
 			this.ctxSip.registerer.register();
+		}
+	}
+
+	/**
+	 * VST-2809: read the metrics token (X-Exo-Metrics) from every accepted
+	 * REGISTER, including SIP.js's own refreshes. Refreshes call
+	 * this.register() with no options, so the wrapper sits on the instance and
+	 * adds a requestDelegate.onAccept to every call, keeping any caller's own.
+	 * The token is never logged.
+	 */
+	attachMetricsTokenCapture(registerer) {
+		if (!registerer || registerer.__exoMetricsTokenCapture) {
+			return registerer;
+		}
+		const originalRegister = registerer.register.bind(registerer);
+		registerer.register = (options = {}) => {
+			const callerDelegate = options.requestDelegate || {};
+			return originalRegister({
+				...options,
+				requestDelegate: {
+					...callerDelegate,
+					onAccept: (response) => {
+						this.onRegisterAcceptedMetricsToken(response);
+						if (callerDelegate.onAccept) {
+							callerDelegate.onAccept(response);
+						}
+					}
+				}
+			});
+		};
+		registerer.__exoMetricsTokenCapture = true;
+		return registerer;
+	}
+
+	onRegisterAcceptedMetricsToken(response) {
+		try {
+			const token = response && response.message && response.message.getHeader('X-Exo-Metrics');
+			if (token && this.webrtcSIPPhoneEventDelegate && this.webrtcSIPPhoneEventDelegate.onMetricsToken) {
+				this.webrtcSIPPhoneEventDelegate.onMetricsToken(token.trim());
+			}
+		} catch (e) {
+			logger.log("sipjsphone: onRegisterAcceptedMetricsToken: could not read metrics token");
+		}
+	}
+
+	clearMetricsToken() {
+		if (this.webrtcSIPPhoneEventDelegate && this.webrtcSIPPhoneEventDelegate.onMetricsTokenCleared) {
+			this.webrtcSIPPhoneEventDelegate.onMetricsTokenCleared();
 		}
 	}
 
@@ -1403,6 +1451,7 @@ destroySocketConnection() {
 			this.sipRegister();
 
 		} else if (this.register_flag == true) {
+			this.clearMetricsToken();
 			this.registerer.unregister({});
 			this.register_flag = false;
 			this.webRTCStatus = "offline";
@@ -1545,6 +1594,7 @@ destroySocketConnection() {
 	}
 
 	sipUnRegister() {
+		this.clearMetricsToken();
 		if (this.ctxSip.phone && this.registerer) {
 			this.registerer.unregister({}).then(() => {
 				this.destroySocketConnection();
@@ -1864,7 +1914,7 @@ destroySocketConnection() {
 		this.ctxSip.phone.start();
 		this.ctxSip.phone.transport.stateChange.addListener((s) => {
 			if (s === SIP.TransportState.Connected && !this.registerer) {
-				this.registerer = new SIP.Registerer(this.ctxSip.phone, {expires:300, refreshFrequency: 80 });
+				this.registerer = this.attachMetricsTokenCapture(new SIP.Registerer(this.ctxSip.phone, {expires:300, refreshFrequency: 80 }));
 				this.registerer.register();
 			}
 		});

@@ -1,5 +1,8 @@
 Change Log
 
+## Unreleased
+-[VST-2809] Passes the metrics token from each REGISTER 200 OK to EventShipper and clears it on unregister. The SIP password is never sent to the metrics service
+
 ## v3.0.18 13 November, 2026
 -[VST-2335] Upgraded uuid from 9 to 14 (dev dependency). No API change; v4() is unchanged
 -[VST-2338] Upgraded webpack-cli from 4 to 7 and webpack to ^5.101 (dev dependencies). Building the SDK now requires Node >= 20.9

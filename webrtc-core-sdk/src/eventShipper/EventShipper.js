@@ -3,7 +3,7 @@ import { EventBuilder } from './EventBuilder.js';
 import { EventCollector } from './EventCollector.js';
 import { EventStorage } from './EventStorage.js';
 import { EventDispatcher } from './EventDispatcher.js';
-import { ConfigManager } from './ConfigManager.js';
+import { MetricsControl } from './MetricsControl.js';
 import { EVENT_TYPES } from './constants/EventTypes.js';
 import { dispatcherRegistry } from './DispatcherRegistry.js';
 
@@ -18,7 +18,8 @@ export class EventShipper {
         this.eventCollector = null;
         this.eventStorage = null;
         this.eventDispatcher = null;
-        this.configManager = null;
+        // VST-2809/2810: token, server controls and endpoint (memory only)
+        this.control = new MetricsControl();
         this.isInitialized = false;
         this.isInitializing = false;
         this.eventTags = {};  // Cached event tags
@@ -57,10 +58,8 @@ export class EventShipper {
         try {
             this.initStartTime = performance.now();
 
-            // 1. Initialize configuration manager
-            this.configManager = new ConfigManager();
-            await this.configManager.fetchConfig(sipAccountInfo);
-
+            // 1. Settings come from the token's ctl (or defaults); there is no
+            //    config fetch, so nothing is sent before a token arrives
             // 2. Build event tags
             this.eventTags = await this.buildEventTags(sipAccountInfo);
 
@@ -212,12 +211,41 @@ export class EventShipper {
                 additionalTags
             );
 
-            const eventId = await this.eventStorage.insertEvent(event);
-            return eventId;
+            return await this.storeEvent(event);
         } catch (error) {
             console.error('Failed to track event:', error);
             return null;
         }
+    }
+
+    /**
+     * Store an event unless ctl turned its group (or metrics) off
+     * @param {Object} event - Built event
+     * @returns {Promise<string|null>} - Event ID, or null if not collected
+     */
+    async storeEvent(event) {
+        if (!event || !this.control.isEventAllowed(event.event_type)) {
+            return null;
+        }
+        return await this.eventStorage.insertEvent(event);
+    }
+
+    /**
+     * VST-2809: token from the REGISTER 200 OK (X-Exo-Metrics). Memory only.
+     * @param {string} token - Metrics token
+     */
+    setAuthToken(token) {
+        this.control.setToken(token);
+        if (this.eventDispatcher && !this.eventDispatcher.isRunning) {
+            this.eventDispatcher.start();
+        }
+    }
+
+    /**
+     * Drop the token on explicit unregister. Queued events stay (until ctl.life).
+     */
+    clearAuthToken() {
+        this.control.clearToken();
     }
 
     /**

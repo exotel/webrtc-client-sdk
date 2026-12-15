@@ -1,64 +1,54 @@
 /**
- * Background dispatcher for shipping events
+ * Background dispatcher for shipping events.
+ *
+ * VST-2809 / VST-2810: sends only with a metrics token (Bearer) and an
+ * endpoint; follows the server's ctl (interval, size limits, event groups,
+ * lifetime) and its replies (401 wait for a new token, 403 stop, 429 pause,
+ * 413 halve the batch, other errors back off with jitter).
  */
 export class EventDispatcher {
     constructor(eventShipper) {
         this.eventShipper = eventShipper;
-        this.intervalId = null;
-        this.statusIntervalId = null;
+        this.timerId = null;
         this.isRunning = false;
-        this.config = null;
+        this.inFlight = false;
+    }
+
+    get control() {
+        return this.eventShipper.control;
     }
 
     /**
-     * Start dispatcher
+     * Start dispatcher. The interval is read each cycle so a new ctl.int
+     * applies without a restart.
      */
     start() {
         if (this.isRunning) {
-            console.log('EventDispatcher: Already running, skipping start');
             return;
         }
-
-        this.config = this.eventShipper.configManager.getConfig();
-        
-        if (!this.config.enabled) {
-            console.log('EventDispatcher: Disabled in config, not starting');
-            return;
-        }
-
-        const interval = this.config.dispatch_interval || 30000;
-        const accountSid = this.eventShipper.accountSid || '';
-
-        this.intervalId = setInterval(() => {
-            this.dispatchCycle();
-        }, interval);
-
         this.isRunning = true;
-        console.log(`EventDispatcher: ✅ Started for account_sid="${accountSid || '(empty)'}" with interval=${interval}ms`);
-        
-        // Log periodic status to confirm dispatcher is running
-        this.statusIntervalId = setInterval(() => {
-            if (this.isRunning) {
-                console.log(`EventDispatcher: 🔄 Running (account_sid="${accountSid || '(empty)'}")`);
-            }
-        }, interval * 4); // Log every 4 cycles
+        this.scheduleNext();
+        console.log(`EventDispatcher: started for account_sid="${this.eventShipper.accountSid || '(empty)'}"`);
+    }
+
+    scheduleNext() {
+        if (!this.isRunning) return;
+        this.timerId = setTimeout(async () => {
+            await this.dispatchCycle();
+            this.scheduleNext();
+        }, this.control.intervalMs());
     }
 
     /**
      * Stop dispatcher
      */
     stop() {
-        if (this.intervalId) {
-            clearInterval(this.intervalId);
-            this.intervalId = null;
-        }
-        if (this.statusIntervalId) {
-            clearInterval(this.statusIntervalId);
-            this.statusIntervalId = null;
+        if (this.timerId) {
+            clearTimeout(this.timerId);
+            this.timerId = null;
         }
         this.isRunning = false;
-        const accountSid = this.eventShipper?.accountSid || '';
-        console.log(`EventDispatcher: ⏹️ Stopped for account_sid="${accountSid || '(empty)'}"`);
+        console.log(`EventDispatcher: stopped for account_sid="${this.eventShipper?.accountSid || '(empty)'}"`);
     }
 
     /**
@@ -66,35 +56,96 @@ export class EventDispatcher {
      * @returns {Promise<void>}
      */
     async dispatchCycle() {
+        if (this.inFlight) return;
+        this.inFlight = true;
         try {
-            // Fetch events for this account_sid (all SDK instances with same account_sid)
-            const accountSid = this.eventShipper.accountSid || '';
-            const events = await this.eventShipper.eventStorage.fetchPendingEvents(
-                this.config.batch_size || 10,
-                null, // sdkObjectId - not filtering by SDK instance
-                accountSid // Filter by account_sid instead
-            );
+            const storage = this.eventShipper.eventStorage;
+            const control = this.control;
 
-            if (events.length === 0) {
-                console.log(`EventDispatcher: No events to dispatch for account_sid="${accountSid || '(empty)'}"`);
+            // Unsent events older than ctl.life are dropped, whether or not we can send
+            await storage.purgeOlderThan(control.lifeMs());
+
+            const gate = control.canDispatch();
+            if (!gate.ok) {
+                console.log(`EventDispatcher: holding events (${gate.reason})`);
                 return;
             }
 
-            const eventTypes = events.map(e => e.event_type);
-            const uniqueEventTypes = [...new Set(eventTypes)];
-            console.log(`EventDispatcher: Fetched ${events.length} events for account_sid="${accountSid || '(empty)'}". Event types: [${uniqueEventTypes.join(', ')}]. Event IDs: [${events.map(e => e.id).join(', ')}]`);
+            const accountSid = this.eventShipper.accountSid || '';
+            const pending = await storage.fetchPendingEvents(control.maxEvents(), null, accountSid);
+            if (pending.length === 0) {
+                return;
+            }
 
-            // Aggregate events: registration (sum), websocket (sum), rtp_stats (average), webrtc_connection_state (average), performance_metrics (average per batch)
+            // Events of groups the server turned off are not sent
+            const events = [];
+            for (const event of pending) {
+                if (control.isEventAllowed(event.event_type)) {
+                    events.push(event);
+                } else {
+                    await storage.deleteEvent(event.id);
+                }
+            }
+            if (events.length === 0) {
+                return;
+            }
+
             let aggregatedEvents = this.aggregateRegistrationEvents(events);
             aggregatedEvents = this.aggregateWebSocketEvents(aggregatedEvents);
             aggregatedEvents = this.aggregateRTPStats(aggregatedEvents);
             aggregatedEvents = this.aggregateWebRTCConnectionState(aggregatedEvents);
             aggregatedEvents = this.aggregatePerformanceMetrics(aggregatedEvents);
 
-            await this.processBatch(aggregatedEvents);
+            const batch = this.fitToLimits(aggregatedEvents, control.maxEvents(), control.maxBytes());
+            await this.processBatch(batch);
         } catch (error) {
             console.error('Dispatch cycle error:', error);
+        } finally {
+            this.inFlight = false;
         }
+    }
+
+    /**
+     * Keep at most maxEvents events and maxBytes of JSON body, whichever is
+     * hit first. Events left out stay stored for the next cycle.
+     */
+    fitToLimits(events, maxEvents, maxBytes) {
+        const batch = events.slice(0, maxEvents);
+        while (batch.length > 1 && this.bodySize(batch) > maxBytes) {
+            batch.pop();
+        }
+        return batch;
+    }
+
+    bodySize(events) {
+        const body = this.buildBody(events);
+        return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(body).length : body.length;
+    }
+
+    buildBody(events) {
+        return JSON.stringify({
+            events: events.map(e => ({
+                event_type: e.event_type,
+                event_data: e.event_data,
+                event_tags: e.event_tags,
+                timestamp: e.timestamp
+            }))
+        });
+    }
+
+    /**
+     * Storage IDs behind an event: aggregated events carry originalEventIds
+     */
+    storageIds(events) {
+        const ids = [];
+        for (const event of events) {
+            if (Array.isArray(event.originalEventIds)) {
+                ids.push(...event.originalEventIds);
+            } else if (event.id) {
+                ids.push(event.id);
+            }
+        }
+        return ids;
     }
 
     /**
@@ -517,92 +568,85 @@ export class EventDispatcher {
     }
 
     /**
-     * Process batch of events
+     * Send a batch and act on the reply
      * @param {Array} events - Array of events
      * @returns {Promise<void>}
      */
     async processBatch(events) {
-        const endpoint = this.config.endpoint || 'http://localhost:8080/api/v1/events';
+        const control = this.control;
+        const storage = this.eventShipper.eventStorage;
+        const ids = this.storageIds(events);
 
+        let response;
         try {
-            const response = await fetch(endpoint, {
+            response = await fetch(control.endpoint(), {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'User-Agent': 'WebRTC-SDK/3.0.4'
+                    'Authorization': `Bearer ${control.token}`
                 },
-                body: JSON.stringify({
-                    events: events.map(e => {
-                        // Create clean event object without internal fields like originalEventIds
-                        const cleanEvent = {
-                            event_type: e.event_type,
-                            event_data: e.event_data,
-                            event_tags: e.event_tags,
-                            timestamp: e.timestamp
-                        };
-                        return cleanEvent;
-                    })
-                })
+                body: this.buildBody(events)
             });
-
-            if (response.ok) {
-                // Delete successfully sent events
-                // For aggregated registration events, delete all original event IDs
-                for (const event of events) {
-                    if (event.originalEventIds && Array.isArray(event.originalEventIds)) {
-                        // This is an aggregated registration event, delete all original events
-                        for (const eventId of event.originalEventIds) {
-                            await this.eventShipper.eventStorage.deleteEvent(eventId);
-                        }
-                    } else {
-                        // Regular event, delete normally
-                        await this.eventShipper.eventStorage.deleteEvent(event.id);
-                    }
-                }
-            } else if (response.status === 401) {
-                // Handle authentication error
-                await this.handleAuthError(events);
-            } else {
-                // Handle other errors
-                await this.handleError(events, response.status);
-            }
         } catch (error) {
-            // Handle network errors
-            await this.handleError(events, null, error);
+            const delay = control.onFailure();
+            console.warn(`EventDispatcher: send failed, retrying in ${delay} ms`);
+            return;
         }
-    }
 
-    /**
-     * Handle authentication error
-     * @param {Array} events - Events to retry
-     * @returns {Promise<void>}
-     */
-    async handleAuthError(events) {
-        // For now, increment retry count
-        // In future, could implement token refresh
-        for (const event of events) {
-            await this.eventShipper.eventStorage.incrementRetryCount(event.id);
-        }
-    }
+        const body = await this.readJson(response);
 
-    /**
-     * Handle errors
-     * @param {Array} events - Events
-     * @param {number} statusCode - HTTP status code
-     * @param {Error} error - Error object
-     * @returns {Promise<void>}
-     */
-    async handleError(events, statusCode, error) {
-        const maxRetries = this.config.max_retries || 3;
-
-        for (const event of events) {
-            const newRetryCount = await this.eventShipper.eventStorage.incrementRetryCount(event.id);
-
-            if (newRetryCount >= maxRetries) {
-                // Mark as failed (could move to failed_events table)
-                console.warn('Event exceeded max retries', { eventId: event.id, retryCount: newRetryCount });
+        if (response.ok) {
+            for (const id of ids) {
+                await storage.deleteEvent(id);
             }
+            control.onSuccess(body);
+            return;
+        }
+
+        switch (response.status) {
+            case 401:
+                // Keep the events; the next REGISTER brings a new token
+                control.onUnauthorized();
+                console.warn('EventDispatcher: token rejected, waiting for the next registration');
+                return;
+            case 403:
+                if (body && body.enabled === false) {
+                    control.onDisabled();
+                    console.warn('EventDispatcher: metrics disabled by the server');
+                    return;
+                }
+                break;
+            case 429:
+                control.onRateLimited(response.headers.get('Retry-After'), body);
+                console.warn('EventDispatcher: rate limited by the server, pausing');
+                return;
+            case 413:
+                if (control.onTooLarge(events.length)) {
+                    console.warn('EventDispatcher: batch too large, halving the next batch');
+                } else {
+                    // A single event over the server limit can never be sent
+                    for (const id of ids) {
+                        await storage.deleteEvent(id);
+                    }
+                    console.warn('EventDispatcher: dropped one event larger than the server limit');
+                }
+                return;
+            default:
+                break;
+        }
+
+        for (const id of ids) {
+            await storage.incrementRetryCount(id);
+        }
+        const delay = control.onFailure();
+        console.warn(`EventDispatcher: server error ${response.status}, retrying in ${delay} ms`);
+    }
+
+    async readJson(response) {
+        try {
+            return await response.json();
+        } catch (e) {
+            return null;
         }
     }
 }
-

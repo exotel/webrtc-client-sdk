@@ -53,7 +53,7 @@ export class EventCollector {
             eventData
         );
 
-        return await this.eventShipper.eventStorage.insertEvent(event);
+        return await this.eventShipper.storeEvent(event);
     }
 
     /**
@@ -72,7 +72,7 @@ export class EventCollector {
             eventData
         );
 
-        return await this.eventShipper.eventStorage.insertEvent(event);
+        return await this.eventShipper.storeEvent(event);
     }
 
     /**
@@ -143,7 +143,7 @@ export class EventCollector {
             additionalTags
         );
 
-        return await this.eventShipper.eventStorage.insertEvent(event);
+        return await this.eventShipper.storeEvent(event);
     }
 
     /**
@@ -190,7 +190,7 @@ export class EventCollector {
             additionalTags
         );
 
-        return await this.eventShipper.eventStorage.insertEvent(event);
+        return await this.eventShipper.storeEvent(event);
     }
 
     /**
@@ -231,7 +231,7 @@ export class EventCollector {
             additionalTags
         );
 
-        return await this.eventShipper.eventStorage.insertEvent(event);
+        return await this.eventShipper.storeEvent(event);
     }
 
     /**
@@ -244,7 +244,7 @@ export class EventCollector {
             perfData
         );
 
-        return await this.eventShipper.eventStorage.insertEvent(event);
+        return await this.eventShipper.storeEvent(event);
     }
 }
 

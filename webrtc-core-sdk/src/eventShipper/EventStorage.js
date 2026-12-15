@@ -483,6 +483,57 @@ export class EventStorage {
     }
 
     /**
+     * VST-2810: delete events older than maxAgeMs (ctl.life), sent or not
+     * @param {number} maxAgeMs - Maximum age in milliseconds
+     * @returns {Promise<number>} - Number of events deleted
+     */
+    async purgeOlderThan(maxAgeMs) {
+        const cutoff = Date.now() - maxAgeMs;
+        try {
+            if (this.useIndexedDB && this.db) {
+                return await this.purgeIndexedDB(cutoff);
+            }
+            return await this.purgeLocalStorage(cutoff);
+        } catch (error) {
+            console.warn('Failed to purge old events:', error);
+            return 0;
+        }
+    }
+
+    async purgeIndexedDB(cutoff) {
+        return new Promise((resolve, reject) => {
+            const transaction = this.db.transaction([this.storeName], 'readwrite');
+            const store = transaction.objectStore(this.storeName);
+            const request = store.index('timestamp').openCursor(IDBKeyRange.upperBound(cutoff, true));
+            let deleted = 0;
+            request.onsuccess = (e) => {
+                const cursor = e.target.result;
+                if (cursor) {
+                    cursor.delete();
+                    deleted++;
+                    cursor.continue();
+                }
+            };
+            transaction.oncomplete = () => resolve(deleted);
+            transaction.onerror = () => reject(transaction.error);
+        });
+    }
+
+    async purgeLocalStorage(cutoff) {
+        const eventList = JSON.parse(localStorage.getItem('webrtc_metrics_event_list') || '[]');
+        let deleted = 0;
+        for (const id of eventList) {
+            const raw = localStorage.getItem(`webrtc_metrics_event_${id}`);
+            const event = raw ? JSON.parse(raw) : null;
+            if (!event || event.timestamp < cutoff) {
+                await this.deleteLocalStorage(id);
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
+    /**
      * Increment retry count
      * @param {string} eventId - Event ID
      * @returns {Promise<boolean>}

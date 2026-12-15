@@ -302,6 +302,22 @@ class ExDelegationHandler {
         );
         this.sessionCallback.triggerSessionCallback();
     }
+    // VST-2809: metrics token from the REGISTER 200 OK (memory only, never logged)
+    onMetricsToken(token) {
+        if (this.exClient.eventShipper) {
+            this.exClient.eventShipper.setAuthToken(token);
+        } else {
+            this.exClient.pendingMetricsToken = token;
+        }
+    }
+
+    onMetricsTokenCleared() {
+        this.exClient.pendingMetricsToken = null;
+        if (this.exClient.eventShipper) {
+            this.exClient.eventShipper.clearAuthToken();
+        }
+    }
+
     onRecieveInvite(incomingSession) {
         logger.log("delegationHandler: onRecieveInvite\n");
         const message = incomingSession.incomingInviteRequest.message;
@@ -453,6 +469,7 @@ class ExotelWebClient {
         this.currentSIPUserName = "";      
         this.isReadyToRegister = true;
         this.sipAccountInfo = null;
+        this.pendingMetricsToken = null; // VST-2809: token that arrived before EventShipper
         this.callbacks = new Callback();
         this.registerCallback = new RegisterCallback();
         this.sessionCallback = new SessionCallback();
@@ -477,11 +494,16 @@ class ExotelWebClient {
         this.currentSIPUserName = userName;
         phonePool.set(userName, null); 
 
-        // Initialize EventShipper for metrics collection
+        // Initialize EventShipper for metrics collection. VST-2809/2810: the
+        // metrics endpoint and settings come only from the token's ctl.
         if (!this.eventShipper) {
             this.eventShipper = new EventShipper();
             await this.eventShipper.init(sipAccountInfo_);
-        } 
+            if (this.pendingMetricsToken) {
+                this.eventShipper.setAuthToken(this.pendingMetricsToken);
+                this.pendingMetricsToken = null;
+            }
+        }
 
         if (!this.eventListener) {
             this.eventListener = new ExotelVoiceClientListener(this.registerCallback);
