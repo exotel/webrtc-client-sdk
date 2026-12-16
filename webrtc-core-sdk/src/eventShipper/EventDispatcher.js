@@ -4,7 +4,8 @@
  * VST-2809 / VST-2810: sends only with a metrics token (Bearer) and an
  * endpoint; follows the server's ctl (interval, size limits, event groups,
  * lifetime) and its replies (401 wait for a new token, 403 stop, 429 pause,
- * 413 halve the batch, other errors back off with jitter).
+ * 413 halve the batch, 400/422 drop the batch, other errors back off with
+ * jitter).
  */
 export class EventDispatcher {
     constructor(eventShipper) {
@@ -630,6 +631,15 @@ export class EventDispatcher {
                     }
                     console.warn('EventDispatcher: dropped one event larger than the server limit');
                 }
+                return;
+            case 400:
+            case 422:
+                // The server can't read this batch, so sending it again would
+                // fail the same way and hold back every newer event
+                for (const id of ids) {
+                    await storage.deleteEvent(id);
+                }
+                console.warn(`EventDispatcher: server rejected the batch (${response.status}), dropped ${ids.length} events`);
                 return;
             default:
                 break;

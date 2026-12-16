@@ -3,7 +3,7 @@ Change Log
 ## Unreleased
 -[VST-2809] Metrics are sent only with the metrics token from the REGISTER 200 OK (X-Exo-Metrics), as Authorization: Bearer. The token is read on every register and SIP.js refresh, kept in memory only, and dropped on explicit unregister. A 401 keeps the events and waits for the next REGISTER; it no longer counts toward the retry limit
 -[VST-2810] The SDK follows the server's ctl settings from the token and from 200 replies: on/off, event groups (ev bitmask), send interval, unsent-event lifetime, and max bytes / events per POST. Missing fields use the defaults (on, all groups, 60 s, 2 h, 256 KB, 200)
--[VST-2810] Replies: 403 with enabled:false stops sending until a later token turns metrics on; 429 pauses until Retry-After or pause_until; 413 halves the next batch; other errors back off exponentially with jitter (up to 5 min)
+-[VST-2810] Replies: 403 with enabled:false stops sending until a later token turns metrics on; 429 pauses until Retry-After or pause_until; 413 halves the next batch; 400 and 422 drop the batch, because the server can't read it and resending would hold back newer events; other errors back off exponentially with jitter (up to 5 min)
 -[VST-2810] Removed the hardcoded localhost metrics URLs and the GET /api/v1/config call (and its localStorage cache). The endpoint comes only from the token's ctl.ep (set per domain on the core proxy); without it nothing is sent and events are kept until their lifetime ends
 -[VST-2810] Unsent events older than the lifetime are deleted from IndexedDB / LocalStorage on each dispatch cycle
 -New delegate callbacks onMetricsToken(token) and onMetricsTokenCleared()
