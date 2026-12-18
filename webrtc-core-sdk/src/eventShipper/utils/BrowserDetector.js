@@ -72,18 +72,19 @@ export class BrowserDetector {
      * @returns {string}
      */
     static getDocumentId() {
-        // Try to get from sessionStorage
-        if (typeof window !== 'undefined' && window.sessionStorage) {
-            const activeTab = sessionStorage.getItem('activeSessionTab');
-            if (activeTab) {
-                return activeTab;
-            }
-        }
-
-        // Generate new ID
+        // sessionStorage access throws when storage is blocked (e.g. a
+        // sandboxed iframe), so fall back to a fresh ID instead of failing
         const docId = `tab_${Date.now()}`;
-        if (typeof window !== 'undefined' && window.sessionStorage) {
-            sessionStorage.setItem('activeSessionTab', docId);
+        try {
+            if (typeof window !== 'undefined' && window.sessionStorage) {
+                const activeTab = window.sessionStorage.getItem('activeSessionTab');
+                if (activeTab) {
+                    return activeTab;
+                }
+                window.sessionStorage.setItem('activeSessionTab', docId);
+            }
+        } catch (e) {
+            // storage blocked
         }
         return docId;
     }

@@ -1,3 +1,5 @@
+const IDB_OPEN_TIMEOUT_MS = 5000;
+
 /**
  * Storage abstraction layer
  * Uses IndexedDB as primary, LocalStorage as fallback
@@ -38,9 +40,25 @@ export class EventStorage {
     async initIndexedDB() {
         return new Promise((resolve, reject) => {
             const request = indexedDB.open(this.dbName, this.version);
+            // open() can stay pending (e.g. blocked by another tab's upgrade);
+            // fall back to LocalStorage rather than wait forever
+            let timedOut = false;
+            const timer = setTimeout(() => {
+                timedOut = true;
+                reject(new Error('IndexedDB open timed out'));
+            }, IDB_OPEN_TIMEOUT_MS);
 
-            request.onerror = () => reject(request.error);
+            request.onerror = () => {
+                clearTimeout(timer);
+                reject(request.error);
+            };
             request.onsuccess = () => {
+                clearTimeout(timer);
+                if (timedOut) {
+                    // Already fell back to LocalStorage
+                    request.result.close();
+                    return;
+                }
                 this.db = request.result;
                 resolve();
             };
@@ -197,12 +215,28 @@ export class EventStorage {
      * @param {string} accountSid - Account SID to filter events (optional, takes precedence)
      * @returns {Promise<Array>}
      */
-    async fetchPendingEvents(limit = 10, sdkObjectId = null, accountSid = null) {
+    async fetchPendingEvents(limit = 10, sdkObjectId = null, accountSid = null, userName = null) {
         if (this.useIndexedDB && this.db) {
-            return await this.fetchPendingIndexedDB(limit, sdkObjectId, accountSid);
+            return await this.fetchPendingIndexedDB(limit, sdkObjectId, accountSid, userName);
         } else {
-            return await this.fetchPendingLocalStorage(limit, sdkObjectId, accountSid);
+            return await this.fetchPendingLocalStorage(limit, sdkObjectId, accountSid, userName);
         }
+    }
+
+    /**
+     * VST-2809: events are sent with the current subscriber's token, and the
+     * server takes the identity from the token. So a subscriber's events are
+     * only sent with that subscriber's own token: another user's pending
+     * events (same account, earlier login) wait for theirs or expire.
+     * @param {Object} event
+     * @param {string|null} userName - null means no user filter
+     */
+    matchesUser(event, userName) {
+        if (userName === null || userName === undefined) {
+            return true;
+        }
+        const eventUser = (event.event_tags && event.event_tags.user_name) || '';
+        return eventUser === userName;
     }
 
     /**
@@ -240,7 +274,7 @@ export class EventStorage {
      * @param {string} accountSid - Account SID to filter events (optional, takes precedence)
      * @returns {Promise<Array>}
      */
-    async fetchPendingIndexedDB(limit, sdkObjectId = null, accountSid = null) {
+    async fetchPendingIndexedDB(limit, sdkObjectId = null, accountSid = null, userName = null) {
         return new Promise((resolve, reject) => {
             const transaction = this.db.transaction([this.storeName], 'readonly');
             const store = transaction.objectStore(this.storeName);
@@ -266,6 +300,8 @@ export class EventStorage {
                         event.event_tags && event.event_tags.sdk_object_id === sdkObjectId
                     );
                 }
+
+                events = events.filter(event => this.matchesUser(event, userName));
                 
                 events = events
                     .sort((a, b) => a.timestamp - b.timestamp)
@@ -284,7 +320,7 @@ export class EventStorage {
      * @param {string} accountSid - Account SID to filter events (optional, takes precedence)
      * @returns {Promise<Array>}
      */
-    async fetchPendingLocalStorage(limit, sdkObjectId = null, accountSid = null) {
+    async fetchPendingLocalStorage(limit, sdkObjectId = null, accountSid = null, userName = null) {
         return new Promise((resolve) => {
             try {
                 const eventList = JSON.parse(localStorage.getItem('webrtc_metrics_event_list') || '[]');
@@ -295,7 +331,7 @@ export class EventStorage {
                     const eventStr = localStorage.getItem(key);
                     if (eventStr) {
                         const event = JSON.parse(eventStr);
-                        if (event.status === 'pending') {
+                        if (event.status === 'pending' && this.matchesUser(event, userName)) {
                             // Filter by account_sid if provided (takes precedence)
                             if (accountSid !== null && accountSid !== undefined) {
                                 const eventAccountSid = event.event_tags && event.event_tags.account_sid;

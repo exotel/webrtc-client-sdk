@@ -2,7 +2,7 @@
  * VST-2809 / VST-2810: metrics token and server controls.
  *
  * The core proxy returns a signed token on every REGISTER 200 OK
- * (X-Exo-Metrics). The SDK never verifies it; it only reads `exp` and `ctl`
+ * (X-EXO-MTOKEN). The SDK never verifies it; it only reads `exp` and `ctl`
  * from the payload and sends the token back as a Bearer token. The token is
  * kept in memory only.
  *

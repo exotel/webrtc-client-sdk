@@ -63,6 +63,25 @@ function fetchPublicIP(sipAccountInfo) {
     });
 }
 
+// Metrics are best effort: run a tracking call only when the shipper is ready,
+// and never let a tracking error reach registration or call handling
+function trackMetrics(eventShipper, label, fn) {
+    if (!eventShipper || typeof eventShipper.isReady !== 'function' || !eventShipper.isReady()) {
+        return;
+    }
+    try {
+        fn(eventShipper);
+    } catch (e) {
+        logger.log(`ExWebClient: metrics ${label} skipped:`, e && e.message);
+    }
+}
+
+// Short reason for call_ended. Never the Call object: it carries caller
+// numbers and the INVITE headers.
+function callEndReasonText(reason) {
+    return typeof reason === 'string' && reason ? reason.slice(0, 64) : 'terminated';
+}
+
 // dump call stats in logs . 
 function dumpStats(pc, eventShipper = null, session = null) {
     if(pc && pc.connectionState !== 'closed') {
@@ -119,7 +138,6 @@ function dumpStats(pc, eventShipper = null, session = null) {
                     fields.forEach((field) => {
                         stat[field] = report[field];
                     });
-                    console.log("callstat : " +  report.type + " : " + JSON.stringify(stat));
                     statsJson.reports.push(stat);
 
                     // Extract metrics for tracking
@@ -142,32 +160,33 @@ function dumpStats(pc, eventShipper = null, session = null) {
                     iceConnectionState: pc.iceConnectionState,
                     dtlsState: pc.dtlsState || null
                 };
-                console.log("callstat : peer-connection-state : " + JSON.stringify(connectionState));
                 statsJson.reports.push(connectionState);
 
                 // Track WebRTC connection state
-                if (eventShipper && eventShipper.isInitialized) {
-                    eventShipper.eventCollector.trackWebRTCConnection({
+                trackMetrics(eventShipper, 'webrtc_connection_state', (shipper) => {
+                    shipper.eventCollector.trackWebRTCConnection({
                         ice_connection_state: pc.iceConnectionState,
                         dtls_state: pc.dtlsState || null
                     }, session); // Pass session for call info extraction
-                }
+                });
             }
 
             // Track RTP stats
-            if (eventShipper && eventShipper.isInitialized && (rtt !== null || jitter !== null)) {
-                let packetLossPercentage = null;
-                if (packetsLost !== null && packetsReceived !== null && (packetsLost + packetsReceived) > 0) {
-                    packetLossPercentage = (packetsLost / (packetsReceived + packetsLost)) * 100;
-                }
+            if (rtt !== null || jitter !== null) {
+                trackMetrics(eventShipper, 'rtp_stats', (shipper) => {
+                    let packetLossPercentage = null;
+                    if (packetsLost !== null && packetsReceived !== null && (packetsLost + packetsReceived) > 0) {
+                        packetLossPercentage = (packetsLost / (packetsReceived + packetsLost)) * 100;
+                    }
 
-                eventShipper.eventCollector.trackRTPStats({
-                    rtt: rtt,
-                    jitter: jitter,
-                    packetLossPercentage: packetLossPercentage,
-                    callId: CallDetails.callId,
-                    callSid: CallDetails.callSid
-                }, session); // Pass session for call info extraction
+                    shipper.eventCollector.trackRTPStats({
+                        rtt: rtt,
+                        jitter: jitter,
+                        packetLossPercentage: packetLossPercentage,
+                        callId: CallDetails.callId,
+                        callSid: CallDetails.callSid
+                    }, session); // Pass session for call info extraction
+                });
             }
         }).catch((error) => {
             // Silently handle errors if peer connection is closed
@@ -275,16 +294,21 @@ class ExDelegationHandler {
     onCallStatSipJsTransportEvent(ev) {
         logger.log("delegationHandler: onCallStatSipJsTransportEvent\n", ev);
         
-        // Track WebSocket events
-        if (this.exClient.eventShipper && this.exClient.eventShipper.isInitialized) {
-            if (ev === 'connected' || ev === 'Connected') {
-                this.exClient.eventShipper.eventCollector.trackWebSocket('connected');
-            } else if (ev === 'disconnected' || ev === 'Disconnected' || ev === 'error') {
-                this.exClient.eventShipper.eventCollector.trackWebSocket('failure', {
-                    reason: ev
-                });
-            }
+        // Track WebSocket events once each: the core SDK sends lowercase
+        // 'connected' / 'disconnected' once per transport change (from
+        // onUserAgentTransportConnected / Disconnected). The capitalised
+        // 'Connected' / 'Disconnected' are SIP.js state names for the same
+        // change and are not counted again.
+        if (ev !== 'connected' && ev !== 'disconnected') {
+            return;
         }
+        trackMetrics(this.exClient.eventShipper, 'websocket', (shipper) => {
+            if (ev === 'connected') {
+                shipper.eventCollector.trackWebSocket('connected');
+            } else {
+                shipper.eventCollector.trackWebSocket('failure', { reason: ev });
+            }
+        });
     }
     onCallStatSipSendCallback() {
         logger.log("delegationHandler: onCallStatSipSendCallback\n");
@@ -332,13 +356,13 @@ class ExDelegationHandler {
 
         // Store call info in EventShipper immediately when we receive the invite
         // This ensures call_id/call_sid are available even before i_new_call fires
-        if (this.exClient.eventShipper && this.exClient.eventShipper.isInitialized) {
-            this.exClient.eventShipper.setCurrentCallInfo({
+        trackMetrics(this.exClient.eventShipper, 'call_info', (shipper) => {
+            shipper.setCurrentCallInfo({
                 call_id: CallDetails.callId,
                 call_sid: CallDetails.callSid,
                 leg_sid: CallDetails.legSid
             });
-        }
+        });
         const result = {};
         for (let key in obj) {
             if (obj.hasOwnProperty(key)) {
@@ -496,13 +520,18 @@ class ExotelWebClient {
 
         // Initialize EventShipper for metrics collection. VST-2809/2810: the
         // metrics endpoint and settings come only from the token's ctl.
+        // Init runs in the background and is not awaited: metrics must never
+        // delay or block registration. Tracking calls before it finishes are
+        // queued; if it fails, metrics stay off for this client.
         if (!this.eventShipper) {
             this.eventShipper = new EventShipper();
-            await this.eventShipper.init(sipAccountInfo_);
             if (this.pendingMetricsToken) {
                 this.eventShipper.setAuthToken(this.pendingMetricsToken);
                 this.pendingMetricsToken = null;
             }
+            this.eventShipper.init(sipAccountInfo_).catch((e) => {
+                logger.log("ExWebClient: initWebrtc: metrics init failed:", e && e.message);
+            });
         }
 
         if (!this.eventListener) {
@@ -725,12 +754,12 @@ class ExotelWebClient {
             this.eventListener.onRegistrationStateChanged("registered", phone);
             
             // Track registration success
-            if (this.eventShipper && this.eventShipper.isInitialized) {
-                const duration = this.registrationStartTime ? 
+            trackMetrics(this.eventShipper, 'registration_success', (shipper) => {
+                const duration = this.registrationStartTime ?
                     Math.round(performance.now() - this.registrationStartTime) : undefined;
-                this.eventShipper.eventCollector.trackRegistration('success', { duration });
-                this.registrationStartTime = null;
-            }
+                shipper.eventCollector.trackRegistration('success', { duration });
+            });
+            this.registrationStartTime = null;
         } else if (lowerCaseEvent === "unregistered" || lowerCaseEvent === "terminated") {
             this.registrationInProgress = false;
             this.unregisterInitiated = false;
@@ -755,15 +784,15 @@ class ExotelWebClient {
             }
 
             // Track registration failure
-            if (this.eventShipper && this.eventShipper.isInitialized) {
+            trackMetrics(this.eventShipper, 'registration_failure', (shipper) => {
                 const duration = this.registrationStartTime ?
                     Math.round(performance.now() - this.registrationStartTime) : undefined;
-                this.eventShipper.eventCollector.trackRegistration('failure', {
-                    reason: param || 'Unknown',
+                shipper.eventCollector.trackRegistration('failure', {
+                    reason: typeof param === 'string' && param ? param : 'Unknown',
                     duration
                 });
-                this.registrationStartTime = null;
-            }
+            });
+            this.registrationStartTime = null;
         } else if (lowerCaseEvent === "failed_to_start") {
             
             if (this.unregisterInitiated) {
@@ -812,7 +841,7 @@ class ExotelWebClient {
             this.callListener.onIncomingCall(param, phone);
             
             // Extract call_id and call_sid from session and CallDetails
-            if (this.eventShipper && this.eventShipper.isInitialized && param) {
+            if (param) trackMetrics(this.eventShipper, 'call_start', () => {
                 // Try to extract from session first
                 const callInfo = this.eventShipper.extractCallInfoFromSession(param);
                 
@@ -822,23 +851,6 @@ class ExotelWebClient {
                 const callId = CallDetails.callId || callInfo.call_id || storedCallInfo.call_id || null;
                 const callSid = CallDetails.callSid || callInfo.call_sid || storedCallInfo.call_sid || null;
                 const legSid = CallDetails.legSid || callInfo.leg_sid || storedCallInfo.leg_sid || null;
-                
-                // Log for debugging
-                if (!callId || !callSid) {
-                    console.log('ExWebClient: call_start - CallDetails:', {
-                        callId: CallDetails.callId,
-                        callSid: CallDetails.callSid,
-                        legSid: CallDetails.legSid
-                    });
-                    console.log('ExWebClient: call_start - Extracted from session:', callInfo);
-                    console.log('ExWebClient: call_start - Stored in EventShipper:', storedCallInfo);
-                    console.log('ExWebClient: call_start - Session structure:', {
-                        hasIncomingInviteRequest: !!param.incomingInviteRequest,
-                        hasRequest: !!param.request,
-                        hasInviteRequest: !!param.inviteRequest,
-                        sessionKeys: Object.keys(param || {})
-                    });
-                }
                 
                 // Store in EventShipper for use in RTP stats and WebRTC connection state (only if we have values)
                 if (callId || callSid || legSid) {
@@ -852,14 +864,14 @@ class ExotelWebClient {
                 if (legSid) callStartData.leg_sid = legSid;
                 
                 this.eventShipper.eventCollector.trackCall('start', callStartData, param); // Pass session for additional extraction
-            }
+            });
         } else if (event === "ringing" || event === "accept_reject") {
             this.callListener.onRinging(param, phone);
         } else if (event === "connected") {
             this.callListener.onCallEstablished(param, phone);
             
             // Track call connected
-            if (this.eventShipper && this.eventShipper.isInitialized && this.callStartTime) {
+            if (this.callStartTime) trackMetrics(this.eventShipper, 'call_connected', () => {
                 // Re-extract call info from session (headers might be available now for outgoing calls)
                 if (this.currentSession) {
                     const callInfo = this.eventShipper.extractCallInfoFromSession(this.currentSession);
@@ -892,15 +904,15 @@ class ExotelWebClient {
                 if (finalLegSid) callConnectedData.leg_sid = finalLegSid;
                 
                 this.eventShipper.eventCollector.trackCall('connected', callConnectedData, this.currentSession); // Pass session for call info extraction
-            }
+            });
         } else if (event === "terminated") {
             this.callListener.onCallEnded(param, phone);
             
             // Track call ended
-            if (this.eventShipper && this.eventShipper.isInitialized) {
+            trackMetrics(this.eventShipper, 'call_ended', () => {
                 const currentCallInfo = this.eventShipper.getCurrentCallInfo();
                 const callEndedData = {
-                    call_failure_reason: CallDetails.callEndReason || param || 'Unknown'
+                    call_failure_reason: callEndReasonText(CallDetails.callEndReason)
                 };
                 
                 // Include call info if available
@@ -913,7 +925,7 @@ class ExotelWebClient {
                 if (finalLegSid) callEndedData.leg_sid = finalLegSid;
                 
                 this.eventShipper.eventCollector.trackCall('ended', callEndedData, this.currentSession); // Pass session for call info extraction
-            }
+            });
             
             // Clear any existing interval
             if(this.dumpStatInterval) {
@@ -1248,7 +1260,7 @@ class ExotelWebClient {
         }
 
         this.performanceMetricsInterval = setInterval(() => {
-            if (this.eventShipper && this.eventShipper.isInitialized) {
+            trackMetrics(this.eventShipper, 'performance_metrics', () => {
                 // Collect memory usage
                 let memoryUsage = null;
                 if (performance.memory && performance.memory.usedJSHeapSize) {
@@ -1266,7 +1278,7 @@ class ExotelWebClient {
                         cpu_usage: cpuUsage
                     });
                 }
-            }
+            });
         }, 30000); // Every 30 seconds
     }
 

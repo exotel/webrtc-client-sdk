@@ -7,12 +7,27 @@
  * 413 halve the batch, 400/422 drop the batch, other errors back off with
  * jitter).
  */
+// A POST that gets no reply is aborted after this long, so a hung request
+// can't hold inFlight and stop every later cycle
+export const SEND_TIMEOUT_MS = 30000;
+
+// Tabs of one origin share the IndexedDB store. Only the tab holding this
+// Web Lock sends in a cycle, so the same pending rows aren't posted twice.
+export const DISPATCH_LOCK_NAME = 'exotel-webrtc-metrics-dispatch';
+
+function webLocks() {
+    return typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function'
+        ? navigator.locks
+        : null;
+}
+
 export class EventDispatcher {
     constructor(eventShipper) {
         this.eventShipper = eventShipper;
         this.timerId = null;
         this.isRunning = false;
         this.inFlight = false;
+        this.sendTimeoutMs = SEND_TIMEOUT_MS;
     }
 
     get control() {
@@ -60,50 +75,73 @@ export class EventDispatcher {
         if (this.inFlight) return;
         this.inFlight = true;
         try {
-            const storage = this.eventShipper.eventStorage;
-            const control = this.control;
-
-            // Unsent events older than ctl.life are dropped, whether or not we can send
-            await storage.purgeOlderThan(control.lifeMs());
-
-            const gate = control.canDispatch();
-            if (!gate.ok) {
-                console.log(`EventDispatcher: holding events (${gate.reason})`);
+            const locks = webLocks();
+            if (!locks) {
+                await this.runCycle();
                 return;
             }
-
-            const accountSid = this.eventShipper.accountSid || '';
-            const pending = await storage.fetchPendingEvents(control.maxEvents(), null, accountSid);
-            if (pending.length === 0) {
-                return;
-            }
-
-            // Events of groups the server turned off are not sent
-            const events = [];
-            for (const event of pending) {
-                if (control.isEventAllowed(event.event_type)) {
-                    events.push(event);
-                } else {
-                    await storage.deleteEvent(event.id);
+            // ifAvailable: if another tab is sending, skip this cycle; its
+            // rows are deleted on 2xx, the rest wait for the next cycle
+            await locks.request(DISPATCH_LOCK_NAME, { ifAvailable: true }, async (lock) => {
+                if (!lock) {
+                    console.debug('EventDispatcher: another tab is sending, skipping this cycle');
+                    return;
                 }
-            }
-            if (events.length === 0) {
-                return;
-            }
-
-            let aggregatedEvents = this.aggregateRegistrationEvents(events);
-            aggregatedEvents = this.aggregateWebSocketEvents(aggregatedEvents);
-            aggregatedEvents = this.aggregateRTPStats(aggregatedEvents);
-            aggregatedEvents = this.aggregateWebRTCConnectionState(aggregatedEvents);
-            aggregatedEvents = this.aggregatePerformanceMetrics(aggregatedEvents);
-
-            const batch = this.fitToLimits(aggregatedEvents, control.maxEvents(), control.maxBytes());
-            await this.processBatch(batch);
+                await this.runCycle();
+            });
         } catch (error) {
             console.error('Dispatch cycle error:', error);
         } finally {
             this.inFlight = false;
         }
+    }
+
+    /**
+     * One send: purge expired, check the gate, fetch, aggregate, POST
+     * @returns {Promise<void>}
+     */
+    async runCycle() {
+        const storage = this.eventShipper.eventStorage;
+        const control = this.control;
+
+        // Unsent events older than ctl.life are dropped, whether or not we can send
+        await storage.purgeOlderThan(control.lifeMs());
+
+        const gate = control.canDispatch();
+        if (!gate.ok) {
+            console.log(`EventDispatcher: holding events (${gate.reason})`);
+            return;
+        }
+
+        const accountSid = this.eventShipper.accountSid || '';
+        // Only this subscriber's events go out with this subscriber's token
+        const userName = (this.eventShipper.eventTags && this.eventShipper.eventTags.user_name) || '';
+        const pending = await storage.fetchPendingEvents(control.maxEvents(), null, accountSid, userName);
+        if (pending.length === 0) {
+            return;
+        }
+
+        // Events of groups the server turned off are not sent
+        const events = [];
+        for (const event of pending) {
+            if (control.isEventAllowed(event.event_type)) {
+                events.push(event);
+            } else {
+                await storage.deleteEvent(event.id);
+            }
+        }
+        if (events.length === 0) {
+            return;
+        }
+
+        let aggregatedEvents = this.aggregateRegistrationEvents(events);
+        aggregatedEvents = this.aggregateWebSocketEvents(aggregatedEvents);
+        aggregatedEvents = this.aggregateRTPStats(aggregatedEvents);
+        aggregatedEvents = this.aggregateWebRTCConnectionState(aggregatedEvents);
+        aggregatedEvents = this.aggregatePerformanceMetrics(aggregatedEvents);
+
+        const batch = this.fitToLimits(aggregatedEvents, control.maxEvents(), control.maxBytes());
+        await this.processBatch(batch);
     }
 
     /**
@@ -579,6 +617,9 @@ export class EventDispatcher {
         const ids = this.storageIds(events);
 
         let response;
+        let body;
+        const abort = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = abort ? setTimeout(() => abort.abort(), this.sendTimeoutMs) : null;
         try {
             response = await fetch(control.endpoint(), {
                 method: 'POST',
@@ -586,15 +627,18 @@ export class EventDispatcher {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${control.token}`
                 },
-                body: this.buildBody(events)
+                body: this.buildBody(events),
+                signal: abort ? abort.signal : undefined
             });
+            body = await this.readJson(response);
         } catch (error) {
             const delay = control.onFailure();
-            console.warn(`EventDispatcher: send failed, retrying in ${delay} ms`);
+            const why = error && error.name === 'AbortError' ? 'timed out' : 'failed';
+            console.warn(`EventDispatcher: send ${why}, retrying in ${delay} ms`);
             return;
+        } finally {
+            if (timer) clearTimeout(timer);
         }
-
-        const body = await this.readJson(response);
 
         if (response.ok) {
             for (const id of ids) {

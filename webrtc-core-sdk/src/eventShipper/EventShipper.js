@@ -7,6 +7,10 @@ import { MetricsControl } from './MetricsControl.js';
 import { EVENT_TYPES } from './constants/EventTypes.js';
 import { dispatcherRegistry } from './DispatcherRegistry.js';
 
+// Events tracked while init is still running are held (up to this many) and
+// stored once it succeeds; the client no longer waits for init
+const MAX_EVENTS_DURING_INIT = 200;
+
 /**
  * Main orchestrator class for event collection and shipping
  * Singleton pattern - one instance per SDK initialization
@@ -15,13 +19,17 @@ export class EventShipper {
     constructor(config = {}) {
         this.config = config;
         this.eventBuilder = new EventBuilder();
-        this.eventCollector = null;
+        // Created up front (it only needs the builder) so tracking calls made
+        // while init runs are held instead of dropped
+        this.eventCollector = new EventCollector(this);
+        this.eventsDuringInit = [];
         this.eventStorage = null;
         this.eventDispatcher = null;
         // VST-2809/2810: token, server controls and endpoint (memory only)
         this.control = new MetricsControl();
-        this.isInitialized = false;
+        this.isInitialized = false;   // true only after a successful init
         this.isInitializing = false;
+        this.initFailed = false;      // metrics stay off for this client; calls and registration are unaffected
         this.eventTags = {};  // Cached event tags
         this.sdkObjectId = null;
         this.accountSid = null;  // Account SID for dispatcher registry
@@ -74,9 +82,6 @@ export class EventShipper {
             this.eventStorage = new EventStorage();
             await this.eventStorage.init();
 
-            // 6. Initialize event collector
-            this.eventCollector = new EventCollector(this);
-
             // 7. Get or create dispatcher for this account_sid (ensures only one per account)
             this.eventDispatcher = dispatcherRegistry.getOrCreateDispatcher(this.accountSid, this);
 
@@ -85,6 +90,7 @@ export class EventShipper {
             this.isInitializing = false;
 
             // 9. Process queued events
+            await this.storeEventsHeldDuringInit();
             await this.processEventQueue();
 
             // 10. Track SDK initialization event
@@ -100,12 +106,42 @@ export class EventShipper {
 
             return true;
         } catch (error) {
-            console.error('EventShipper init failed:', error);
+            // Metrics are best effort: on failure they stay off for this client.
+            // isInitialized stays false, so every tracking call is skipped
+            // instead of touching a half-built collector.
+            console.warn('EventShipper init failed, metrics disabled:', error && error.message);
             this.isInitializing = false;
-            // Still mark as initialized to prevent blocking
-            this.isInitialized = true;
-            await this.processEventQueue();
+            this.isInitialized = false;
+            this.initFailed = true;
+            this.eventQueue = [];
+            this.eventsDuringInit = [];
             return false;
+        }
+    }
+
+    /**
+     * Whether tracking calls can run (init finished and succeeded)
+     * @returns {boolean}
+     */
+    isReady() {
+        return !this.initFailed && (this.isInitialized || this.isInitializing);
+    }
+
+    /**
+     * Store events tracked while init ran. They were built before the event
+     * tags existed, so the tags are filled in now; the event's own tags win.
+     * @private
+     */
+    async storeEventsHeldDuringInit() {
+        const held = this.eventsDuringInit;
+        this.eventsDuringInit = [];
+        for (const event of held) {
+            event.event_tags = { ...this.eventTags, ...(event.event_tags || {}) };
+            try {
+                await this.storeEvent(event);
+            } catch (error) {
+                console.warn('Failed to store event held during init:', error && error.message);
+            }
         }
     }
 
@@ -227,11 +263,17 @@ export class EventShipper {
         if (!event || !this.control.isEventAllowed(event.event_type)) {
             return null;
         }
+        if (!this.isInitialized) {
+            if (this.isInitializing && this.eventsDuringInit.length < MAX_EVENTS_DURING_INIT) {
+                this.eventsDuringInit.push(event);
+            }
+            return null;
+        }
         return await this.eventStorage.insertEvent(event);
     }
 
     /**
-     * VST-2809: token from the REGISTER 200 OK (X-Exo-Metrics). Memory only.
+     * VST-2809: token from the REGISTER 200 OK (X-EXO-MTOKEN). Memory only.
      * @param {string} token - Metrics token
      */
     setAuthToken(token) {
@@ -460,55 +502,6 @@ export class EventShipper {
                 legSid = extracted.legSid || legSid;
             }
             
-            // 8. Debug: Log session structure if we still don't have call_id or call_sid
-            if (!callId || !callSid) {
-                console.log('EventShipper: extractCallInfoFromSession - Missing call_id or call_sid. Current values:', {
-                    callId: callId,
-                    callSid: callSid,
-                    legSid: legSid
-                });
-                console.log('EventShipper: Session structure:', {
-                    hasIncomingInviteRequest: !!session.incomingInviteRequest,
-                    hasRequest: !!session.request,
-                    hasInviteRequest: !!session.inviteRequest,
-                    hasResponse: !!session.response,
-                    hasDialog: !!session.dialog,
-                    direction: session.direction,
-                    sessionKeys: Object.keys(session).slice(0, 30) // First 30 keys to avoid huge logs
-                });
-                
-                // Try to log what's actually in incomingInviteRequest if it exists
-                if (session.incomingInviteRequest && session.incomingInviteRequest.message && session.incomingInviteRequest.message.headers) {
-                    const headers = session.incomingInviteRequest.message.headers;
-                    console.log('EventShipper: incomingInviteRequest headers:', {
-                        hasCallId: !!headers['Call-ID'],
-                        hasCallSid: !!headers['X-Exotel-Callsid'],
-                        hasLegSid: !!headers['LegSid'],
-                        headerKeys: Object.keys(headers).slice(0, 15)
-                    });
-                }
-                
-                // Log dialog structure if it exists
-                if (session.dialog) {
-                    console.log('EventShipper: Dialog structure:', {
-                        hasCallId: !!session.dialog.callId,
-                        hasRequest: !!session.dialog.request,
-                        hasResponse: !!session.dialog.response,
-                        requestHasHeaders: !!(session.dialog.request && session.dialog.request.headers),
-                        responseHasHeaders: !!(session.dialog.response && session.dialog.response.headers)
-                    });
-                    
-                    if (session.dialog.response && session.dialog.response.headers) {
-                        const responseHeaders = session.dialog.response.headers;
-                        console.log('EventShipper: Dialog response headers:', {
-                            hasCallId: !!responseHeaders['Call-ID'],
-                            hasCallSid: !!responseHeaders['X-Exotel-Callsid'],
-                            hasLegSid: !!responseHeaders['LegSid'],
-                            headerKeys: Object.keys(responseHeaders).slice(0, 15)
-                        });
-                    }
-                }
-            }
         }
 
         // If we found call info, store it
