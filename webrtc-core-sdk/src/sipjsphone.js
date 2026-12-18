@@ -2,6 +2,7 @@ var SIP = require('./sip-0.20.0.js')
 import { audioDeviceManager } from './audioDeviceManager.js';
 import coreSDKLogger from './coreSDKLogger.js';
 import WebrtcSIPPhoneEventDelegate from './webrtcSIPPhoneEventDelegate';
+import { maskMetricsToken, readMetricsToken, wrapRegisterForMetricsToken } from './metricsToken.js';
 let logger = coreSDKLogger;
 
 var beeptone = document.createElement("audio");
@@ -835,7 +836,7 @@ class SIPJSPhone {
 				logConfiguration: true
 			};
 
-			this.ctxSip.registerer = new SIP.Registerer(this.ctxSip.userAgent, registererConfig);
+			this.ctxSip.registerer = this.attachMetricsTokenCapture(new SIP.Registerer(this.ctxSip.userAgent, registererConfig));
 			this.registerer        = this.ctxSip.registerer;
 			this.ctxSip.registerer.stateChange.addListener(this.registererStateEventListner.bind(this));
 			this.ctxSip.registerer.waitingChange.addListener(this.registererWaitingChangeListener.bind(this));
@@ -917,10 +918,7 @@ class SIPJSPhone {
 
 		if (newState === "Disconnected") {
 			logger.log("sipjsphone: transportStateChangeListener: WebSocket disconnected");
-
-			if (this.webrtcSIPPhoneEventDelegate && typeof this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent === 'function') {
-				this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent("disconnected");
-			}
+			// "disconnected" is sent once, by onUserAgentTransportDisconnected below
 
 
 			this.onUserAgentTransportDisconnected();
@@ -930,7 +928,11 @@ class SIPJSPhone {
 		}
 
 		if (this.webrtcSIPPhoneEventDelegate && this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent) {
-			this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent(newState);
+			try {
+				this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent(newState);
+			} catch (e) {
+				logger.log("sipjsphone: transportStateChangeListener: delegate error", e && e.message);
+			}
 		}
 	}
 
@@ -988,8 +990,13 @@ destroySocketConnection() {
 	onUserAgentTransportConnected() {
 		logger.log("sipjsphone: onUserAgentTransportConnected: Transport connected");
 
+		// A failing delegate (e.g. metrics) must not stop the phone from starting below
 		if (this.webrtcSIPPhoneEventDelegate && typeof this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent === 'function') {
-			this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent('connected');
+			try {
+				this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent('connected');
+			} catch (e) {
+				logger.log("sipjsphone: onUserAgentTransportConnected: delegate error", e && e.message);
+			}
 		}
 
 		this.webRTCStatus = "ready";
@@ -1005,6 +1012,34 @@ destroySocketConnection() {
 			this.ctxSip.registerer.stateChange.addListener(this.registererStateEventListner.bind(this));
 			this.ctxSip.registerer.waitingChange.addListener(this.registererWaitingChangeListener.bind(this));
 			this.ctxSip.registerer.register();
+		}
+	}
+
+	/**
+	 * VST-2809: read the metrics token (X-EXO-MTOKEN) from every accepted
+	 * REGISTER, including SIP.js's own refreshes. Refreshes call
+	 * this.register() with no options, so the wrapper sits on the instance and
+	 * adds a requestDelegate.onAccept to every call, keeping any caller's own.
+	 * The token is never logged.
+	 */
+	attachMetricsTokenCapture(registerer) {
+		return wrapRegisterForMetricsToken(registerer, (response) => this.onRegisterAcceptedMetricsToken(response));
+	}
+
+	onRegisterAcceptedMetricsToken(response) {
+		try {
+			const token = readMetricsToken(response);
+			if (token && this.webrtcSIPPhoneEventDelegate && this.webrtcSIPPhoneEventDelegate.onMetricsToken) {
+				this.webrtcSIPPhoneEventDelegate.onMetricsToken(token);
+			}
+		} catch (e) {
+			logger.log("sipjsphone: onRegisterAcceptedMetricsToken: could not read metrics token");
+		}
+	}
+
+	clearMetricsToken() {
+		if (this.webrtcSIPPhoneEventDelegate && this.webrtcSIPPhoneEventDelegate.onMetricsTokenCleared) {
+			this.webrtcSIPPhoneEventDelegate.onMetricsTokenCleared();
 		}
 	}
 
@@ -1033,7 +1068,13 @@ destroySocketConnection() {
 
 		this.cleanupRegistererTimer();
 
-		this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent('disconnected');
+		if (this.webrtcSIPPhoneEventDelegate && typeof this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent === 'function') {
+			try {
+				this.webrtcSIPPhoneEventDelegate.onCallStatSipJsTransportEvent('disconnected');
+			} catch (e) {
+				logger.log("sipjsphone: onUserAgentTransportDisconnected: delegate error", e && e.message);
+			}
+		}
 		this.webrtcSIPPhoneEventDelegate.sendWebRTCEventsToFSM("failed_to_start", "CONNECTION");
 		if (this.callBackHandler != null) {
 			if (this.callBackHandler.onResponse) {
@@ -1403,6 +1444,7 @@ destroySocketConnection() {
 			this.sipRegister();
 
 		} else if (this.register_flag == true) {
+			this.clearMetricsToken();
 			this.registerer.unregister({});
 			this.register_flag = false;
 			this.webRTCStatus = "offline";
@@ -1545,6 +1587,7 @@ destroySocketConnection() {
 	}
 
 	sipUnRegister() {
+		this.clearMetricsToken();
 		if (this.ctxSip.phone && this.registerer) {
 			this.registerer.unregister({}).then(() => {
 				this.destroySocketConnection();
@@ -1813,6 +1856,9 @@ destroySocketConnection() {
 	sipPhoneLogger(level, category, label, content) {
 		try {
 			if (content) {
+				// VST-2809: the REGISTER 200 OK carries the metrics token. Mask it before
+				// the SIP trace reaches the logger, localStorage or the call-stats callbacks.
+				content = maskMetricsToken(content);
 				if (content.startsWith("Sending WebSocket")) {
 					this.handleWebSocketMessageContent(content, "sent");
 				} else if (content.startsWith("Received WebSocket text message")) {
@@ -1864,7 +1910,7 @@ destroySocketConnection() {
 		this.ctxSip.phone.start();
 		this.ctxSip.phone.transport.stateChange.addListener((s) => {
 			if (s === SIP.TransportState.Connected && !this.registerer) {
-				this.registerer = new SIP.Registerer(this.ctxSip.phone, {expires:300, refreshFrequency: 80 });
+				this.registerer = this.attachMetricsTokenCapture(new SIP.Registerer(this.ctxSip.phone, {expires:300, refreshFrequency: 80 }));
 				this.registerer.register();
 			}
 		});

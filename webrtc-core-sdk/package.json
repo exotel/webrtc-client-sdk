@@ -1,10 +1,10 @@
 {
   "name": "@exotel-npm-dev/webrtc-core-sdk",
-  "version": "3.0.17",
+  "version": "3.0.18",
   "description": "core sdk for webrtc based in sip-0.20.0.js",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test/*.test.mjs",
     "build": "webpack --config webpack.config.js"
   },
   "repository": {

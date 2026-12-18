@@ -1,5 +1,13 @@
 Change Log
 
+## v3.0.19 (not yet published)
+-Requires @exotel-npm-dev/webrtc-core-sdk ^3.0.18 (EventShipper); publish core 3.0.18 first
+-[VST-2809] Passes the metrics token from each REGISTER 200 OK to EventShipper and clears it on unregister. The SIP password is never sent to the metrics service
+-[VST-2809] Metrics init runs in the background and is not awaited by initWebrtc; every metrics call is skipped unless init succeeded and is wrapped in try/catch, so metrics can't delay or break registration or calls
+-[VST-2809] call_ended sends a short reason string, never the Call object (which carries caller numbers and INVITE headers); registration_failure sends a reason only when it is a string
+-[VST-2810] WebSocket connects and drops are counted once each (lowercase connected / disconnected only)
+-Removed the per-report "callstat" console.log lines (every 2 s during a call) and the call_start session dump
+
 ## v3.0.18 13 November, 2026
 -[VST-2335] Upgraded uuid from 9 to 14 (dev dependency). No API change; v4() is unchanged
 -[VST-2338] Upgraded webpack-cli from 4 to 7 and webpack to ^5.101 (dev dependencies). Building the SDK now requires Node >= 20.9
