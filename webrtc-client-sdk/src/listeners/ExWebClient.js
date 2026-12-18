@@ -523,7 +523,12 @@ class ExotelWebClient {
         // Init runs in the background and is not awaited: metrics must never
         // delay or block registration. Tracking calls before it finishes are
         // queued; if it fails, metrics stay off for this client.
-        if (!this.eventShipper) {
+        // A new subscriber on this client gets its own EventShipper, so its
+        // events are tagged and sent as that subscriber (never another's token)
+        if (!this.eventShipper || this.eventShipper.userName !== userName) {
+            if (this.eventShipper) {
+                this.eventShipper.clearAuthToken();
+            }
             this.eventShipper = new EventShipper();
             if (this.pendingMetricsToken) {
                 this.eventShipper.setAuthToken(this.pendingMetricsToken);

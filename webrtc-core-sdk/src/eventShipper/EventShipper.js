@@ -62,8 +62,12 @@ export class EventShipper {
         }
 
         this.isInitializing = true;
+        this.userName = (sipAccountInfo && sipAccountInfo.userName) || '';
 
         try {
+            // The caller may change its object while init awaits; read one
+            // snapshot so the tags and account_sid describe the same subscriber
+            sipAccountInfo = { ...sipAccountInfo };
             this.initStartTime = performance.now();
 
             // 1. Settings come from the token's ctl (or defaults); there is no

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventShipper } from '../src/eventShipper/EventShipper.js';
 import { BrowserDetector } from '../src/eventShipper/utils/BrowserDetector.js';
+import { dispatcherRegistry } from '../src/eventShipper/DispatcherRegistry.js';
 
 function event(type, tags = {}) {
     return { event_type: type, event_data: {}, event_tags: tags, timestamp: 1 };
@@ -10,7 +11,9 @@ function event(type, tags = {}) {
 
 test('a failed init leaves metrics off instead of half-initialised', async () => {
     const shipper = new EventShipper();
-    const ok = await shipper.init(null); // throws inside init: no account info
+    // Reading the account info throws inside init (like blocked storage would)
+    const broken = { userName: 'agent01', get accountSid() { throw new Error('boom'); } };
+    const ok = await shipper.init(broken);
     assert.equal(ok, false);
     assert.equal(shipper.isInitialized, false);
     assert.equal(shipper.initFailed, true);
@@ -58,4 +61,18 @@ test('getDocumentId survives blocked sessionStorage', () => {
         if (original) Object.defineProperty(globalThis, 'window', original);
         else delete globalThis.window;
     }
+});
+
+test('init reads one snapshot of the account info, even if the caller changes it meanwhile', async () => {
+    const shipper = new EventShipper();
+    const info = { userName: '<VOIP Username>', sipdomain: '<VOIP Domain Address>' };
+    const done = shipper.init(info);
+    // the demo app overwrites the same object with the real login while init awaits
+    info.userName = 'agent01';
+    info.sipdomain = 'acc1.voip.exotel.com';
+    await done;
+    dispatcherRegistry.removeDispatcher(shipper.accountSid); // stop its timer
+    assert.equal(shipper.userName, '<VOIP Username>');
+    assert.equal(shipper.eventTags.user_name, '<VOIP Username>');
+    assert.equal(shipper.accountSid, '<VOIP Domain Address>');
 });
