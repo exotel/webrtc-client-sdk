@@ -206,6 +206,23 @@ class WebrtcSIPPhoneEventDelegate {
 		});
 	}
 
+	// VST-2809: metrics token from the REGISTER 200 OK, and its removal on unregister
+	onMetricsToken(token) {
+		this.delegates.forEach(delegate => {
+			if (delegate && typeof delegate.onMetricsToken === 'function') {
+				delegate.onMetricsToken(token);
+			}
+		});
+	}
+
+	onMetricsTokenCleared() {
+		this.delegates.forEach(delegate => {
+			if (delegate && typeof delegate.onMetricsTokenCleared === 'function') {
+				delegate.onMetricsTokenCleared();
+			}
+		});
+	}
+
 	onRecieveInvite(incomingSession) {
 		this.delegates.forEach(delegate => {
 			if (delegate && typeof delegate.onRecieveInvite === 'function') {

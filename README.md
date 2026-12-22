@@ -84,6 +84,19 @@ them. The bundled SDK lives in `demo-non-npm/dist/`; `demo-non-npm/SDK/exotelsdk
 is the same build packaged for distribution. Extract it over `dist/` to refresh the bundle, and
 keep the `.wav` files that ship alongside `exotelsdk.js` — the bundle loads them by name.
 
+## Tests
+
+Unit tests for the metrics token handling and event shipping (`MetricsControl`, token
+capture and log masking, the dispatcher's reply handling) use Node's built-in test runner,
+with no extra dependency (Node >= 22):
+
+```bash
+cd webrtc-core-sdk && npm test
+```
+
+Release order: the client depends on the core package, so publish
+`@exotel-npm-dev/webrtc-core-sdk` first, then refresh the client's lock file and publish the client.
+
 
 ## Support
 
