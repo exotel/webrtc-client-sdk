@@ -17,6 +17,9 @@
  */
 import { EVENT_TYPES } from './constants/EventTypes.js';
 
+// A server pause (429) never lasts longer than this, whatever it asks for
+export const MAX_PAUSE_MS = 24 * 60 * 60 * 1000;
+
 export const DEFAULT_CTL = Object.freeze({
     on: 1,
     ev: 63,
@@ -88,19 +91,20 @@ function positiveNumber(value, fallback) {
 }
 
 /**
- * Merge a ctl object over the defaults, ignoring invalid values.
+ * Merge a ctl object over base (the defaults unless given), ignoring invalid
+ * values. A field that is missing or invalid keeps base's value.
  */
-export function normalizeCtl(raw) {
-    const ctl = { ...DEFAULT_CTL };
+export function normalizeCtl(raw, base = DEFAULT_CTL) {
+    const ctl = { ...base };
     if (!raw || typeof raw !== 'object') return ctl;
     if (raw.on === 0 || raw.on === 1 || raw.on === false || raw.on === true) {
         ctl.on = raw.on ? 1 : 0;
     }
     if (Number.isInteger(raw.ev) && raw.ev >= 0 && raw.ev <= 63) ctl.ev = raw.ev;
-    ctl.int = positiveNumber(raw.int, DEFAULT_CTL.int);
-    ctl.life = positiveNumber(raw.life, DEFAULT_CTL.life);
-    ctl.maxb = positiveNumber(raw.maxb, DEFAULT_CTL.maxb);
-    ctl.maxn = Math.floor(positiveNumber(raw.maxn, DEFAULT_CTL.maxn));
+    ctl.int = positiveNumber(raw.int, base.int);
+    ctl.life = positiveNumber(raw.life, base.life);
+    ctl.maxb = positiveNumber(raw.maxb, base.maxb);
+    ctl.maxn = Math.floor(positiveNumber(raw.maxn, base.maxn));
     if (typeof raw.ep === 'string' && /^https?:\/\//i.test(raw.ep)) ctl.ep = raw.ep;
     return ctl;
 }
@@ -146,8 +150,20 @@ export class MetricsControl {
         this.token = null;
     }
 
-    applyCtl(raw) {
-        this.ctl = normalizeCtl(raw);
+    // A token's ctl is the full set: it replaces the current one over the
+    // defaults. A reply's ctl (onSuccess) may be partial: it is merged over
+    // the current ctl, so fields it leaves out keep their values (VST-2949).
+    applyCtl(raw, base = DEFAULT_CTL) {
+        const previousEp = this.ctl.ep;
+        this.ctl = normalizeCtl(raw, base);
+        if (this.ctl.ep !== previousEp) {
+            // A new endpoint starts clean: the old one's backoff, pause and
+            // halved batch don't apply to it
+            this.failures = 0;
+            this.nextRetryAt = 0;
+            this.pausedUntil = 0;
+            this.batchFactor = 1;
+        }
     }
 
     endpoint() {
@@ -199,7 +215,7 @@ export class MetricsControl {
         this.nextRetryAt = 0;
         this.batchFactor = 1;
         if (body && typeof body.ctl === 'object' && body.ctl !== null) {
-            this.applyCtl(body.ctl);
+            this.applyCtl(body.ctl, this.ctl);
         }
     }
 
@@ -231,7 +247,7 @@ export class MetricsControl {
             until = Number(body.pause_until) * 1000;
         }
         if (until > now) {
-            this.pausedUntil = until;
+            this.pausedUntil = Math.min(until, now + MAX_PAUSE_MS);
         } else {
             this.onFailure();
         }

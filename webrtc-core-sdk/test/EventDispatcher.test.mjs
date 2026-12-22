@@ -201,3 +201,116 @@ test('EventStorage.matchesUser filters by user_name; null means no filter', () =
     assert.equal(s.matchesUser(e, null), true);
     assert.equal(s.matchesUser({ event_tags: {} }, ''), true);
 });
+
+// VST-2948: a new interval from a new token re-arms the pending timer
+function timerSetup(intervalS) {
+    const clock = { now: 0 };
+    const control = new MetricsControl({ now: () => clock.now, random: () => 1 });
+    const tok = (int) => `${Buffer.from('{"alg":"ES256"}').toString('base64url')}.${Buffer.from(JSON.stringify({ ctl: { ep: EP, int } })).toString('base64url')}.sig`;
+    control.setToken(tok(intervalS));
+    const d = new EventDispatcher({ control, eventStorage: fakeStorage(), accountSid: 'acc1', eventTags: {} });
+    const cycles = [];
+    d.dispatchCycle = async () => { cycles.push(clock.now); };
+    return { d, control, clock, tok, cycles };
+}
+
+test('VST-2948: a shorter interval from a new token applies to the pending timer', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { d, control, clock, tok, cycles } = timerSetup(600);
+    d.start();
+    clock.now = 231000; t.mock.timers.tick(231000);
+    control.setToken(tok(10));
+    d.reschedule();
+    // 10 s after the timer was armed has already passed: due now
+    t.mock.timers.tick(0); await Promise.resolve(); await Promise.resolve();
+    assert.deepEqual(cycles, [231000]);
+    clock.now = 241000; t.mock.timers.tick(10000); await Promise.resolve(); await Promise.resolve();
+    assert.deepEqual(cycles, [231000, 241000]);
+    d.stop();
+});
+
+test('VST-2948: a longer interval moves the pending timer out; the same interval leaves it', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { d, control, clock, tok, cycles } = timerSetup(30);
+    d.start();
+    clock.now = 20000; t.mock.timers.tick(20000);
+    control.setToken(tok(30));
+    d.reschedule(); // unchanged: still due at 30 s, not pushed back
+    clock.now = 30000; t.mock.timers.tick(10000); await Promise.resolve(); await Promise.resolve();
+    assert.deepEqual(cycles, [30000]);
+    clock.now = 40000; t.mock.timers.tick(10000);
+    control.setToken(tok(120));
+    d.reschedule(); // armed at 30 s: next due at 150 s
+    clock.now = 149000; t.mock.timers.tick(109000); await Promise.resolve();
+    assert.deepEqual(cycles, [30000]);
+    clock.now = 150000; t.mock.timers.tick(1000); await Promise.resolve(); await Promise.resolve();
+    assert.deepEqual(cycles, [30000, 150000]);
+    d.stop();
+});
+
+test('VST-2948: reschedule during a cycle or after stop does not arm a second timer', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { d, control, tok } = timerSetup(30);
+    d.start();
+    d.timerId && clearTimeout(d.timerId);
+    d.timerId = null; // as inside a running cycle
+    control.setToken(tok(10));
+    d.reschedule();
+    assert.equal(d.timerId, null);
+    d.stop();
+    d.reschedule();
+    assert.equal(d.timerId, null);
+});
+
+// Reply to a POST sent with an older token
+function tokenWith(ctl) {
+    return `${Buffer.from('{"alg":"ES256"}').toString('base64url')}.${Buffer.from(JSON.stringify({ ctl })).toString('base64url')}.sig`;
+}
+
+test('a 401 for the old token does not block the token that arrived during the POST', async () => {
+    const { d, control, storage } = setup([ev(1)]);
+    const newToken = tokenWith({ ep: EP, int: 15 });
+    reply = () => { control.setToken(newToken); return res(401, {}); };
+    await d.runCycle();
+    assert.equal(control.canDispatch().ok, true);
+    assert.deepEqual(storage.deleted, []);
+});
+
+test('a 403 enabled:false or a reply ctl for the old token is ignored', async () => {
+    let { d, control } = setup([ev(1)]);
+    reply = () => { control.setToken(tokenWith({ ep: EP, on: 1 })); return res(403, { enabled: false }); };
+    await d.runCycle();
+    assert.equal(control.canDispatch().ok, true);
+
+    ({ d, control } = setup([ev(1)]));
+    reply = () => { control.setToken(tokenWith({ ep: EP, int: 15 })); return res(200, { ctl: { int: 600 } }); };
+    await d.runCycle();
+    assert.equal(control.intervalMs(), 15000);
+});
+
+test('a token cleared during the cycle holds the batch instead of sending Bearer null', async () => {
+    const { d, control, storage } = setup([ev(1)]);
+    const fetchPending = storage.fetchPendingEvents.bind(storage);
+    storage.fetchPendingEvents = async (...a) => { const r = await fetchPending(...a); control.clearToken(); return r; };
+    reply = res(200, {});
+    await d.runCycle();
+    assert.equal(requests.length, 0);
+});
+
+test('stop() then start() during a cycle leaves one timer chain', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { d, clock, cycles } = timerSetup(30);
+    let release;
+    d.dispatchCycle = async () => { cycles.push(clock.now); await new Promise(r => { release = r; }); };
+    d.start();
+    clock.now = 30000; t.mock.timers.tick(30000); await Promise.resolve();
+    assert.deepEqual(cycles, [30000]);
+    d.stop();
+    d.start(); // armed for 60 s
+    release(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    d.dispatchCycle = async () => { cycles.push(clock.now); };
+    clock.now = 60000; t.mock.timers.tick(30000); await Promise.resolve(); await Promise.resolve();
+    clock.now = 90000; t.mock.timers.tick(30000); await Promise.resolve(); await Promise.resolve();
+    assert.deepEqual(cycles, [30000, 60000, 90000]);
+    d.stop();
+});

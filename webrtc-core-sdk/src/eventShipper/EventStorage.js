@@ -326,7 +326,9 @@ export class EventStorage {
                 const eventList = JSON.parse(localStorage.getItem('webrtc_metrics_event_list') || '[]');
                 const events = [];
 
-                for (const eventId of eventList.slice(0, limit * 2)) { // Get more to filter
+                // Scan the whole list: other subscribers' or accounts' older rows must
+                // not hide this subscriber's (each branch stops at limit)
+                for (const eventId of eventList) {
                     const key = `webrtc_metrics_event_${eventId}`;
                     const eventStr = localStorage.getItem(key);
                     if (eventStr) {

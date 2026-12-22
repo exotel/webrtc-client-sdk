@@ -26,6 +26,9 @@ export class EventDispatcher {
         this.eventShipper = eventShipper;
         this.timerId = null;
         this.isRunning = false;
+        // Bumped by start() and stop(): a timer or cycle from before a
+        // stop()/start() pair must not arm a second chain of timers
+        this.generation = 0;
         this.inFlight = false;
         this.sendTimeoutMs = SEND_TIMEOUT_MS;
     }
@@ -35,24 +38,53 @@ export class EventDispatcher {
     }
 
     /**
-     * Start dispatcher. The interval is read each cycle so a new ctl.int
-     * applies without a restart.
+     * Start dispatcher. The interval is read each time the timer is armed,
+     * and reschedule() re-arms a pending timer when a new token changes it.
      */
     start() {
         if (this.isRunning) {
             return;
         }
         this.isRunning = true;
+        this.generation++;
         this.scheduleNext();
         console.log(`EventDispatcher: started for account_sid="${this.eventShipper.accountSid || '(empty)'}"`);
     }
 
     scheduleNext() {
         if (!this.isRunning) return;
+        const intervalMs = this.control.intervalMs();
+        this.armTimer(intervalMs, intervalMs);
+    }
+
+    armTimer(delayMs, intervalMs) {
+        const generation = this.generation;
+        this.armedAt = this.control.now();
+        this.armedIntervalMs = intervalMs;
         this.timerId = setTimeout(async () => {
+            if (generation !== this.generation) return;
+            this.timerId = null;
             await this.dispatchCycle();
-            this.scheduleNext();
-        }, this.control.intervalMs());
+            if (generation === this.generation) this.scheduleNext();
+        }, delayMs);
+    }
+
+    /**
+     * VST-2948: a new token can change ctl.int. Re-arm the pending timer so
+     * the next send is due one new interval after the last one was armed
+     * (now, if that has passed). Same interval: the timer is left alone, so a
+     * register refresh shorter than the interval can't keep pushing it back.
+     * During a cycle there is no pending timer; the cycle arms the next one
+     * with the new interval itself.
+     */
+    reschedule() {
+        if (!this.isRunning || !this.timerId) return;
+        const intervalMs = this.control.intervalMs();
+        if (intervalMs === this.armedIntervalMs) return;
+        clearTimeout(this.timerId);
+        this.timerId = null;
+        const delayMs = Math.max(0, this.armedAt + intervalMs - this.control.now());
+        this.armTimer(delayMs, intervalMs);
     }
 
     /**
@@ -64,6 +96,7 @@ export class EventDispatcher {
             this.timerId = null;
         }
         this.isRunning = false;
+        this.generation++;
         console.log(`EventDispatcher: stopped for account_sid="${this.eventShipper?.accountSid || '(empty)'}"`);
     }
 
@@ -616,16 +649,25 @@ export class EventDispatcher {
         const storage = this.eventShipper.eventStorage;
         const ids = this.storageIds(events);
 
+        // The token and endpoint can change while this cycle awaits storage;
+        // send with the current ones, and keep them to check the reply against
+        const token = control.token;
+        const url = control.endpoint();
+        if (!token || !url) {
+            console.log('EventDispatcher: holding events (no token or endpoint at send time)');
+            return;
+        }
+
         let response;
         let body;
         const abort = typeof AbortController === 'function' ? new AbortController() : null;
         const timer = abort ? setTimeout(() => abort.abort(), this.sendTimeoutMs) : null;
         try {
-            response = await fetch(control.endpoint(), {
+            response = await fetch(url, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${control.token}`
+                    'Authorization': `Bearer ${token}`
                 },
                 body: this.buildBody(events),
                 signal: abort ? abort.signal : undefined
@@ -640,22 +682,31 @@ export class EventDispatcher {
             if (timer) clearTimeout(timer);
         }
 
+        // A new token arrived during the POST: a 401, 403 or ctl in this reply
+        // is about the old token and must not override the new one
+        const stale = control.token !== token;
+
         if (response.ok) {
             for (const id of ids) {
                 await storage.deleteEvent(id);
             }
-            control.onSuccess(body);
+            control.onSuccess(stale ? null : body);
             return;
         }
 
         switch (response.status) {
             case 401:
                 // Keep the events; the next REGISTER brings a new token
+                if (stale) {
+                    console.warn('EventDispatcher: old token rejected; sending with the new one next cycle');
+                    return;
+                }
                 control.onUnauthorized();
                 console.warn('EventDispatcher: token rejected, waiting for the next registration');
                 return;
             case 403:
                 if (body && body.enabled === false) {
+                    if (stale) return;
                     control.onDisabled();
                     console.warn('EventDispatcher: metrics disabled by the server');
                     return;

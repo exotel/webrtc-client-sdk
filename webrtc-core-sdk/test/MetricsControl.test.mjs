@@ -129,3 +129,51 @@ test('a 200 reply can update ctl', () => {
     c.onSuccess({ ctl: { int: 300 } });
     assert.equal(c.intervalMs(), 300000);
 });
+
+test('VST-2949: a partial ctl in a 200 reply keeps the other settings', () => {
+    const { c } = control();
+    c.setToken(token({ ctl: { on: 1, ep: EP, int: 10, life: 600, maxn: 50, ev: 5 } }));
+    c.onSuccess({ msg: 'Success', accepted: 1, ctl: { int: 20 } });
+    assert.equal(c.intervalMs(), 20000);
+    assert.equal(c.endpoint(), EP + '/api/v1/events');
+    assert.equal(c.lifeMs(), 600000);
+    assert.equal(c.ctl.maxn, 50);
+    assert.equal(c.ctl.ev, 5);
+    assert.equal(c.canDispatch().ok, true);
+    // an invalid field in the reply keeps the current value, not the default
+    c.onSuccess({ ctl: { int: -1, ep: 'ftp://x' } });
+    assert.equal(c.intervalMs(), 20000);
+    assert.equal(c.endpoint(), EP + '/api/v1/events');
+});
+
+test('a new token still replaces the whole ctl over the defaults', () => {
+    const { c } = control();
+    c.setToken(token({ ctl: { on: 1, ep: EP, int: 10, maxn: 50 } }));
+    c.setToken(token({ ctl: { on: 1, int: 30 } }));
+    assert.equal(c.endpoint(), null);
+    assert.equal(c.ctl.maxn, DEFAULT_CTL.maxn);
+    assert.equal(c.intervalMs(), 30000);
+});
+
+test('a 429 pause is capped at 24 hours', () => {
+    const { c, clock } = control();
+    c.onRateLimited(String(10 * 24 * 3600), null);
+    assert.equal(c.pausedUntil, clock.now + 24 * 3600 * 1000);
+    c.onRateLimited(null, { pause_until: 9_999_999_999_999 }); // ms sent as seconds
+    assert.equal(c.pausedUntil, clock.now + 24 * 3600 * 1000);
+});
+
+test('a new endpoint clears the old endpoint\'s backoff, pause and halved batch', () => {
+    const { c } = control();
+    c.setToken(token({ ctl: { on: 1, ep: EP, maxn: 100 } }));
+    c.onFailure(); c.onFailure();
+    c.onRateLimited('60', null);
+    c.onTooLarge(100);
+    c.setToken(token({ ctl: { on: 1, ep: 'https://other.example.com', maxn: 100 } }));
+    assert.equal(c.canDispatch().ok, true);
+    assert.equal(c.maxEvents(), 100);
+    // same endpoint: the state stays
+    c.onRateLimited('60', null);
+    c.setToken(token({ ctl: { on: 1, ep: 'https://other.example.com', maxn: 100 } }));
+    assert.equal(c.canDispatch().ok, false);
+});

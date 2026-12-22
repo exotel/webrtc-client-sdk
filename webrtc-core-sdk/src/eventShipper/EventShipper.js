@@ -284,6 +284,9 @@ export class EventShipper {
         this.control.setToken(token);
         if (this.eventDispatcher && !this.eventDispatcher.isRunning) {
             this.eventDispatcher.start();
+        } else if (this.eventDispatcher) {
+            // VST-2948: the token's ctl may carry a new interval
+            this.eventDispatcher.reschedule();
         }
     }
 

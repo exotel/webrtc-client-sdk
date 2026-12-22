@@ -76,3 +76,25 @@ test('init reads one snapshot of the account info, even if the caller changes it
     assert.equal(shipper.eventTags.user_name, '<VOIP Username>');
     assert.equal(shipper.accountSid, '<VOIP Domain Address>');
 });
+
+test('LocalStorage fallback finds this subscriber\'s rows behind other subscribers\' rows', async () => {
+    const store = new Map();
+    const realLS = globalThis.localStorage;
+    globalThis.localStorage = { getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+    try {
+        const { EventStorage } = await import('../src/eventShipper/EventStorage.js');
+        const ids = [];
+        for (let i = 0; i < 10; i++) {
+            const user = i < 8 ? 'other' : 'me';
+            const id = `e${i}`;
+            ids.push(id);
+            store.set(`webrtc_metrics_event_${id}`, JSON.stringify({ id, status: 'pending', timestamp: i, event_tags: { account_sid: 'acc1', user_name: user } }));
+        }
+        store.set('webrtc_metrics_event_list', JSON.stringify(ids));
+        const s = new EventStorage();
+        const rows = await s.fetchPendingLocalStorage(2, null, 'acc1', 'me');
+        assert.deepEqual(rows.map(r => r.id), ['e8', 'e9']);
+    } finally {
+        globalThis.localStorage = realLS;
+    }
+});

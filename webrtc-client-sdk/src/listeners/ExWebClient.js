@@ -525,10 +525,13 @@ class ExotelWebClient {
         // queued; if it fails, metrics stay off for this client.
         // A new subscriber on this client gets its own EventShipper, so its
         // events are tagged and sent as that subscriber (never another's token)
-        if (!this.eventShipper || this.eventShipper.userName !== userName) {
+        // The same user name on another domain is another subscriber too
+        const shipperDomain = sipAccountInfo_.sipdomain || sipAccountInfo_.domain || '';
+        if (!this.eventShipper || this.eventShipper.userName !== userName || this.eventShipperDomain !== shipperDomain) {
             if (this.eventShipper) {
                 this.eventShipper.clearAuthToken();
             }
+            this.eventShipperDomain = shipperDomain;
             this.eventShipper = new EventShipper();
             if (this.pendingMetricsToken) {
                 this.eventShipper.setAuthToken(this.pendingMetricsToken);
