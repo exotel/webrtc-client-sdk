@@ -16,6 +16,26 @@ dtmftone.src = require("./static/dtmf.wav");
 const DEFAULT_RINGING_DURATION_SEC = 30;
 const RING_TONE_PLAY_RETRY_MS = 500;
 
+// [VST-1876] INVITE expiry. The server can end the agent leg without sending
+// CANCEL or BYE, which left the SDK ringing a call that no longer existed. The
+// server stamps the INVITE with the seconds left on its INVITE timer (standard
+// Expires header) and with its own clock in epoch ms (SERVER_TS_HEADER); it
+// also stamps SERVER_TS_HEADER on the REGISTER 200 OK so the client can track
+// the server clock. SIP.js itself ends the call with 487 when Expires runs out
+// (RFC 3261 13.3.1); the SDK only rejects an INVITE already expired on arrival
+// and raises "missed". Without an Expires header nothing changes.
+const SERVER_TS_HEADER = 'X-Exotel-Ts';
+// How far past the expiry an INVITE's computed age may be and still be
+// trusted. Anything older points at a bad clock, so the arrival check is
+// skipped and the INVITE rings until SIP.js's own Expires timer ends it.
+const INVITE_AGE_TOLERANCE_MS = 5000;
+
+// Returns a non-negative integer header value, or null when absent or malformed.
+function readUintHeader(message, name) {
+	const raw = message && message.getHeader(name);
+	return raw && /^\s*\d+\s*$/.test(raw) ? Number(raw) : null;
+}
+
 // The ringtone element above is shared by every SIPJSPhone instance, so the
 // ring state is global too: one element, one ring, one configured duration.
 let ringingDurationSec = DEFAULT_RINGING_DURATION_SEC;
@@ -160,6 +180,8 @@ class SIPJSPhone {
 		this.lastRegistererState = "";
 		this.lastTransportState = "";
 		this.registererTimer = null;
+		this.serverClockSync = null; // [VST-1876] { serverMs, perfMs } from the REGISTER 200 OK
+		this.sipCallTimerID = 0;
 		this.txtDisplayName = "";
 		this.txtPassword = "";
 		this.txtPrivateIdentity = "";
@@ -390,14 +412,23 @@ class SIPJSPhone {
 				this.ctxSip.callActiveID = newSess.ctxid;
 
 
+			let reachedEstablishing = false;
 			newSess.stateChange.addListener((newState) => {
 				switch (newState) {
 					case SIP.SessionState.Establishing:
+						reachedEstablishing = true;
 						break;
 					case SIP.SessionState.Established:
 							this.onInvitationSessionAccepted(newSess);
 						break;
 					case SIP.SessionState.Terminated:
+							// [VST-1876] "missed": an incoming call that ended while still ringing,
+							// not answered, not cancelled by the caller and not rejected by the
+							// agent (INVITE Expires or noAnswerTimeout ran out, or the UA was stopped).
+							if (newSess.direction === "incoming" && !reachedEstablishing &&
+								!newSess.isCanceled && !newSess.rejectedByAgent && this.webrtcSIPPhoneEventDelegate) {
+								this.webrtcSIPPhoneEventDelegate.onCallStatSipJsSessionEvent('missed');
+							}
 							this.onInvitationSessionTerminated();
 						break;
 					default:
@@ -456,7 +487,11 @@ class SIPJSPhone {
 					}
 				//sip call method was invoking after 500 ms because of race between server push and 
 				//webrtc websocket autoanswer
-					setTimeout(() => this.sipCall(), 500);
+					clearTimeout(this.sipCallTimerID);
+					this.sipCallTimerID = setTimeout(() => {
+						this.sipCallTimerID = 0;
+						this.sipCall();
+					}, 500);
 
 			}
 				this.ctxSip.setCallSessionStatus(status);
@@ -515,6 +550,7 @@ class SIPJSPhone {
 			} else if (s.state == SIP.SessionState.Established) {
 				s.bye();
 			} else if (s.reject) {
+				s.rejectedByAgent = true; // [VST-1876] not a missed call
 				s.reject({
 					statusCode: 486,
 					reasonPhrase: "Busy"
@@ -792,6 +828,11 @@ class SIPJSPhone {
 					onInvite: (incomingSession) => {
 						logger.log("onInvite called");
 						if (this.ctxSip.callActiveID == null) {
+							if (this.isInviteExpiredOnArrival(incomingSession.request)) {
+								// Already dead on arrival: never ring it.
+								incomingSession.reject({ statusCode: 480 }).catch(() => {});
+								return;
+							}
 							// Tell the PSTN/SIP proxy we are ringing so it doesn't CANCEL
 							incomingSession.progress({ statusCode: 180, reasonPhrase: "Ringing" });
 							incomingSession.direction = "incoming";
@@ -845,6 +886,46 @@ class SIPJSPhone {
 		} catch (error) {
 			logger.error("sipjsphone: sipRegister: Error during registration setup:", error);
 		}
+	}
+
+	// [VST-1876] True when the INVITE expired before it reached us (Expires: 0,
+	// or its age from X-Exotel-Ts is at least Expires). The age uses the server
+	// clock tracked from the REGISTER 200 OK plus performance.now(), so client
+	// wall-clock jumps cannot affect it. An implausible age skips the check, so
+	// a bad clock can never reject every call.
+	isInviteExpiredOnArrival(request) {
+		const expiresSec = readUintHeader(request, 'Expires');
+		if (expiresSec === null) {
+			return false;
+		}
+		if (expiresSec === 0) {
+			logger.warn("sipjsphone: onInvite: INVITE has Expires: 0, rejecting");
+			return true;
+		}
+		const expiresMs = expiresSec * 1000;
+		const sentMs = readUintHeader(request, SERVER_TS_HEADER);
+		const sync = this.serverClockSync;
+		if (sentMs !== null && sync !== null) {
+			const ageMs = sync.serverMs + (performance.now() - sync.perfMs) - sentMs;
+			if (ageMs >= expiresMs && ageMs <= expiresMs + INVITE_AGE_TOLERANCE_MS) {
+				logger.warn(`sipjsphone: onInvite: INVITE expired before arrival (age ${ageMs}ms, expires ${expiresMs}ms), rejecting`);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// [VST-1876] Tracks the server clock from a REGISTER 200 OK.
+	registerOptions() {
+		return {
+			requestDelegate: {
+				onAccept: (response) => {
+					const serverMs = readUintHeader(response.message, SERVER_TS_HEADER);
+					// Cleared when the header is absent, so dropping it server-side turns the check off.
+					this.serverClockSync = serverMs === null ? null : { serverMs, perfMs: performance.now() };
+				}
+			}
+		};
 	}
 
 	registererStateEventListner(newState) {
@@ -1004,7 +1085,7 @@ destroySocketConnection() {
 		if (this.ctxSip.registerer) {
 			this.ctxSip.registerer.stateChange.addListener(this.registererStateEventListner.bind(this));
 			this.ctxSip.registerer.waitingChange.addListener(this.registererWaitingChangeListener.bind(this));
-			this.ctxSip.registerer.register();
+			this.ctxSip.registerer.register(this.registerOptions());
 		}
 	}
 
@@ -1416,7 +1497,7 @@ destroySocketConnection() {
 	reRegister() {
 		logger.log("sipjsphone: reRegister: registering in case of relogin");
 		if (this.ctxSip.phone && this.registerer) {
-			this.registerer.register({});
+			this.registerer.register(this.registerOptions());
 		} else {
 			logger.log("sipjsphone: reRegister: SIP Session does not exist for re registration");
 		}
@@ -1760,6 +1841,8 @@ destroySocketConnection() {
 	}
 
 	onInvitationSessionTerminated() {
+		clearTimeout(this.sipCallTimerID);
+		this.sipCallTimerID = 0;
 		this.stopStreamTracks(this.ctxSip.Stream);
 		if (this.webrtcSIPPhoneEventDelegate) {
 			this.webrtcSIPPhoneEventDelegate.stopCallStat();
@@ -1865,7 +1948,7 @@ destroySocketConnection() {
 		this.ctxSip.phone.transport.stateChange.addListener((s) => {
 			if (s === SIP.TransportState.Connected && !this.registerer) {
 				this.registerer = new SIP.Registerer(this.ctxSip.phone, {expires:300, refreshFrequency: 80 });
-				this.registerer.register();
+				this.registerer.register(this.registerOptions());
 			}
 		});
 	}
