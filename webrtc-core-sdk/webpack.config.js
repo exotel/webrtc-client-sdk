@@ -18,6 +18,7 @@ module.exports = {
   output: {
     filename:'[name].js',
     path: path.resolve(__dirname, 'dist'),
+    publicPath: 'auto',
     libraryTarget: 'umd',
     library: 'webrtcSDK',
     globalObject: 'this',
@@ -25,7 +26,13 @@ module.exports = {
   },
   module: {
     rules: [
-      { test: /\.wav$/,exclude: /node_modules/, use: 'file-loader',type: 'asset/resource'
+      {
+        test: /\.wav$/,
+        exclude: /node_modules/,
+        type: 'asset/resource',
+        generator: {
+          filename: '[name][ext][query]'
+        }
       },
       {
         test: /\.(js)$/,

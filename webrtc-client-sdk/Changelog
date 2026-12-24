@@ -1,5 +1,8 @@
 Change Log
 
+## v3.0.20 30 November, 2026
+-[VST-1783] Expose primeUiTones, playTestTone and stopTestTone on ExotelWebClient; updated webrtc-core-sdk to v3.0.19 (UI tones play directly from their audio elements)
+
 ## v3.0.18 13 November, 2026
 -[VST-2335] Upgraded uuid from 9 to 14 (dev dependency). No API change; v4() is unchanged
 -[VST-2338] Upgraded webpack-cli from 4 to 7 and webpack to ^5.101 (dev dependencies). Building the SDK now requires Node >= 20.9

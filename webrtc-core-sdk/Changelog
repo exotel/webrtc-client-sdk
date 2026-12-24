@@ -1,5 +1,9 @@
 Change Log
 
+## v3.0.19 30 November, 2026
+-[VST-1783] UI tones (ring, ringback, DTMF, beep) play directly from their audio elements instead of through a Web Audio gain node, so they are not silenced by a suspended AudioContext and follow the selected output device; per-tone volume is the element volume. Ringback, DTMF and beep retry play() up to 3 times. Added primeUiTones, playTestTone and stopTestTone; looping test tones auto-stop after 3s
+-[VST-1783] Webpack: .wav files use asset/resource only (file-loader removed), so the bundle emits the real audio files under their own names next to the bundle (previously the named .wav outputs were 80-byte JS stubs and the bundle loaded hashed file names)
+
 ## v3.0.17 16 October, 2026
 -[CCM-4206] onStatPeerConnectionConnectionStateChange now forwards the connectionState argument to delegates. Previously the state was dropped, so the client SDK could not surface connection-state changes for call-quality / MOS
 
