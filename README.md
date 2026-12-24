@@ -55,6 +55,7 @@ device selection, noise suppression, logging, volume control, ring tone control 
 | Audio device selection | [link](demo-npm/README.md#616-audio-device-selection) | [link](demo-non-npm/README.md#616-audio-device-selection) |
 | Logger callback | [link](demo-npm/README.md#618-logger-callback) | [link](demo-non-npm/README.md#618-logger-callback) |
 | Ring tone control | [link](demo-npm/README.md#621-ring-tone-control) | [link](demo-non-npm/README.md#621-ring-tone-control) |
+| ICE media resilience (SDK 3.0.19+) | [docs/MEDIA-RESILIENCE.md](docs/MEDIA-RESILIENCE.md) | same |
 | `sipAccountInfo` reference | [link](demo-npm/README.md#7-messages--sipaccountinfo-reference) | [link](demo-non-npm/README.md#7-messages--sipaccountinfo-reference) |
 
 ## Running the sample apps

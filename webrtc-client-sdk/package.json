@@ -1,6 +1,6 @@
 {
   "name": "@exotel-npm-dev/webrtc-client-sdk",
-  "version": "3.0.18",
+  "version": "3.0.19",
   "description": "client sdk for webrtc based on webrtc core sdk",
   "main": "index.js",
   "scripts": {
@@ -30,6 +30,6 @@
     "webpack-cli": "^7.2.2"
   },
   "dependencies": {
-    "@exotel-npm-dev/webrtc-core-sdk": "^3.0.17"
+    "@exotel-npm-dev/webrtc-core-sdk": "^3.0.18"
   }
 }

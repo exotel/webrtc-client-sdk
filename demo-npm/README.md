@@ -374,6 +374,7 @@ SessionListener();   // call during initialization
 | `re-register` | Child tab registers when the parent closes |
 | `ice_gathering_state_<state>` | ICE gathering changed (`new`, `gathering`, `complete`) |
 | `ice_connection_state_<state>` | ICE connection changed (`new`, `checking`, `connected`, `disconnected`, `failed`, `closed`) |
+| `ice_restart_initiated` | ICE failed, or stayed disconnected for 15s, and the SDK sent a re-INVITE to restart ICE (max 3 per call). Requires client-sdk 3.0.19+ |
 | `media_permission_denied` | User denied microphone/camera permission |
 | `websocket_disconnected` | The SIP WebSocket connection dropped. `error` holds the close code; see [6.20](#620-websocket-disconnect-event) |
 
