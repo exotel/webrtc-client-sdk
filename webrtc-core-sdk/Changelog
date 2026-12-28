@@ -1,5 +1,8 @@
 Change Log
 
+## Unreleased
+-[VST-1876] Incoming INVITE expiry: when the INVITE carries Expires, SIP.js's own Expires timer ends a still-ringing call with 487 (ring tone stopped, incoming UI cleared) and the SDK now raises a "missed" session event (also on noAnswerTimeout); an INVITE already expired on arrival (Expires: 0, or its age from X-Exotel-Ts against the server clock tracked from the REGISTER 200 OK) is rejected with 480 without ringing. No Expires header, no change. The delayed accept_reject event is now cancelled when the session ends
+
 ## v3.0.17 16 October, 2026
 -[CCM-4206] onStatPeerConnectionConnectionStateChange now forwards the connectionState argument to delegates. Previously the state was dropped, so the client SDK could not surface connection-state changes for call-quality / MOS
 

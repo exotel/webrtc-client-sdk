@@ -1,5 +1,8 @@
 Change Log
 
+## Unreleased
+-[VST-1876] New session callback state "missed": an incoming call that stopped ringing without being answered, cancelled by the caller or rejected by the agent (its INVITE expired, the no-answer timeout ran out, or the phone was stopped while ringing). The call then ends through the usual terminated path
+
 ## v3.0.18 13 November, 2026
 -[VST-2335] Upgraded uuid from 9 to 14 (dev dependency). No API change; v4() is unchanged
 -[VST-2338] Upgraded webpack-cli from 4 to 7 and webpack to ^5.101 (dev dependencies). Building the SDK now requires Node >= 20.9
